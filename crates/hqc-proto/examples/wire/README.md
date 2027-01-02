@@ -185,3 +185,7 @@ SPEC 0.362: the first two subagents of `event.subagents.live.json` carry `long_r
 worker tells the agent when the task runs long; `false`: the owner turned that off for it), the other
 rows do not. `hub.session.long_run_notes.json` turns them off (`on: false`) for the first one; the worker
 answers with `ack` and the task's row in the next `subagents.live` says `false`.
+
+SPEC 0.415: `event.subagents.live.workflow.json` — a Workflow's row with its `workflow`, an agent in
+each state of a run that goes on; `event.system.workflow_notification.json` — the end of a stopped
+one with its last state.

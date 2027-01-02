@@ -385,6 +385,7 @@ impl Mirror {
                 task_id: None,
                 from_session_id: None,
                 usage: None,
+                workflow: None,
                 fork: Some(SessionForked {
                     at_uuid: f.at,
                     branch_from: if hqc { "hqc" } else { "vscode" }.into(),

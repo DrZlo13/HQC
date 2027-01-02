@@ -421,7 +421,9 @@ pub struct SecretAsk {
 /// `kind`, `stoppable` and (since 0.362) `long_run_notes`; since 0.169 also a Monitor watcher (as a command), the wakeup the
 /// agent armed (`task_id` and `call_id` of its call, `description` its reason, `due_in_ms`) or a
 /// cron job of the agent (`task_id` its job id, `description` its prompt, `activity` its
-/// schedule in words, `call_id` of its `CronCreate`, `due_in_ms`), neither `stoppable`.
+/// schedule in words, `call_id` of its `CronCreate`, `due_in_ms`), neither `stoppable`; and
+/// (since 0.415) a Workflow of the agent, a row as a subagent's without `activity`, `retry`
+/// and `long_run_notes`, with its `workflow`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LiveSubagent {
@@ -467,6 +469,65 @@ pub struct LiveSubagent {
     /// resolved); absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<ApiRetry>,
+    /// Only on a Workflow's row (since SPEC 0.415): its phases and agents as the runtime last
+    /// said them; absent before it said any, or when they are too large for a message (SPEC
+    /// §8.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowProgress>,
+}
+
+/// Where a Workflow is (SPEC §4, since 0.415; Claude Code: the `workflow_progress` of its
+/// `task_progress`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorkflowProgress {
+    /// The titles of its phases, in their order; empty: its script has none.
+    pub phases: Vec<String>,
+    /// Its agents so far, in the order the runtime numbers them.
+    pub agents: Vec<WorkflowAgent>,
+}
+
+/// One agent of a Workflow (SPEC §4, since 0.415).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorkflowAgent {
+    pub label: String,
+    /// The index of its phase in [`WorkflowProgress::phases`]; absent: it is in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<u32>,
+    pub state: WorkflowAgentState,
+    /// What it does now, its last tool and what the runtime says of that call; only while it
+    /// runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// Why it failed; only on a `failed` one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_uses: Option<u64>,
+    /// From the start of the Workflow to its own start; absent while it is queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ms: Option<u64>,
+    /// How long it ran, or has run when this was sent; absent while it is queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+/// How an agent of a Workflow stands (SPEC §4, since 0.415): `stopped` is one the end of the
+/// run cut off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowAgentState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Stopped,
+    #[serde(other)]
+    Unknown,
 }
 
 /// One schedule of `schedules.live` (SPEC §4, since 0.169): an enabled schedule of the session
@@ -521,6 +582,8 @@ pub enum LiveKind {
     Wakeup,
     /// A job of the agent's `CronCreate` (since SPEC 0.169).
     Cron,
+    /// A Workflow of the agent, many subagents run by a script (since SPEC 0.415).
+    Workflow,
     #[serde(other)]
     Unknown,
 }
@@ -1068,6 +1131,10 @@ pub enum EventKind {
         /// (since SPEC 0.181).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<TaskUsage>,
+        /// Only with `task_notification` of a Workflow: its last state (since SPEC 0.415),
+        /// absent when it is too large for a message (SPEC §8.1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workflow: Option<WorkflowProgress>,
         /// Only with [`SESSION_FORKED`]: its fields sit next to `text` and `code`.
         // ts-rs cannot flatten an `Option`: client/src/wire-check.ts adds these fields.
         #[cfg_attr(test, ts(skip))]
@@ -1878,6 +1945,48 @@ mod tests {
         assert_eq!(serde_json::to_value(&e).unwrap(), wire);
     }
 
+    /// SPEC 0.415: a Workflow's row and its end carry its phases and agents.
+    #[test]
+    fn workflow_events_roundtrip() {
+        let src = include_str!("../examples/wire/event.subagents.live.workflow.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::SubagentsLive { agents } = &e.kind else {
+            panic!("not subagents.live: {:?}", e.kind);
+        };
+        assert_eq!(agents[0].kind, Some(LiveKind::Workflow));
+        let states: Vec<_> = agents[0]
+            .workflow
+            .as_ref()
+            .unwrap()
+            .agents
+            .iter()
+            .map(|a| a.state)
+            .collect();
+        assert_eq!(
+            states,
+            [
+                WorkflowAgentState::Done,
+                WorkflowAgentState::Failed,
+                WorkflowAgentState::Running,
+                WorkflowAgentState::Queued,
+            ]
+        );
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+
+        let src = include_str!("../examples/wire/event.system.workflow_notification.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::System { workflow, .. } = &e.kind else {
+            panic!("not system: {:?}", e.kind);
+        };
+        assert_eq!(
+            workflow.as_ref().map(|w| w.agents[1].state),
+            Some(WorkflowAgentState::Stopped)
+        );
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
+    }
+
     /// SPEC 0.209: the attachment of a published page (`kind: site`) and the hub's card that
     /// asks the owner to allow `hqc_publish`.
     #[test]
@@ -2372,8 +2481,12 @@ mod tests {
             ArtifactKind::Unknown
         );
         assert_eq!(
-            serde_json::from_value::<LiveKind>(v("workflow")).unwrap(),
+            serde_json::from_value::<LiveKind>(v("dream")).unwrap(),
             LiveKind::Unknown
+        );
+        assert_eq!(
+            serde_json::from_value::<WorkflowAgentState>(v("paused")).unwrap(),
+            WorkflowAgentState::Unknown
         );
         assert_eq!(
             serde_json::from_value::<AnswerInput>(v("date")).unwrap(),
@@ -2441,6 +2554,7 @@ mod tests {
             (LiveKind::Monitor, "monitor"),
             (LiveKind::Wakeup, "wakeup"),
             (LiveKind::Cron, "cron"),
+            (LiveKind::Workflow, "workflow"),
         ] {
             assert_eq!(serde_json::to_value(k).unwrap(), n);
         }
@@ -2482,6 +2596,7 @@ mod tests {
                 task_id: None,
                 from_session_id: None,
                 usage: None,
+                workflow: None,
                 fork: None,
                 compaction: None,
                 model: None,

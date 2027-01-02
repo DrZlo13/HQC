@@ -129,8 +129,6 @@ First:
 - The turn's time, tokens, stage and "Stopping…" in the "Agent is working" line.
 - Bash output: the exit code and "no output" as marks, diff lines coloured, and the full output
   the CLI saved on the worker as an attachment.
-- A workflow: a line above the composer with Stop, and the call's card with its phases and
-  agents.
 - WebSearch links as a "title — domain" list, a WebFetch page as Markdown.
 - TodoWrite in its opened line as a list with check marks.
 - In the mirror, the interactive CLI's service lines from the transcript: "while you were away",

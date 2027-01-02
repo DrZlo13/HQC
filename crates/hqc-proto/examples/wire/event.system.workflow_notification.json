@@ -1,0 +1,22 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-000000000125",
+  "seq": 43,
+  "ts": "2026-10-22T10:00:00Z",
+  "author": { "kind": "system" },
+  "type": "system",
+  "payload": {
+    "text": "Stop probe",
+    "code": "task_notification",
+    "call_id": "toolu_01Flow",
+    "status": "stopped",
+    "task_id": "wg2gtpkim",
+    "workflow": {
+      "phases": ["Work"],
+      "agents": [
+        { "label": "one", "phase": 0, "state": "done", "total_tokens": 11057, "tool_uses": 1, "start_ms": 81, "duration_ms": 1579 },
+        { "label": "two", "phase": 0, "state": "stopped", "start_ms": 104, "duration_ms": 1235 }
+      ]
+    }
+  }
+}

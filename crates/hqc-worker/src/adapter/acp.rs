@@ -395,6 +395,7 @@ impl Shared {
             task_id: None,
             from_session_id: None,
             usage: None,
+            workflow: None,
             fork: None,
             compaction: None,
             model: None,

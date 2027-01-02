@@ -659,6 +659,7 @@ export type Event = {
     task_id?: string | null,
     from_session_id?: string | null,
     usage?: TaskUsage | null,
+    workflow?: WorkflowProgress | null,
     model?: string | null,
     goal?: GoalStatus | null,
     shared_secret?: SharedSecret | null,
@@ -935,6 +936,7 @@ export type EventKind = {
     task_id?: string | null,
     from_session_id?: string | null,
     usage?: TaskUsage | null,
+    workflow?: WorkflowProgress | null,
     model?: string | null,
     goal?: GoalStatus | null,
     shared_secret?: SharedSecret | null,
@@ -1390,7 +1392,7 @@ export type LiveCard = {
   started_at: string,
 };
 
-export type LiveKind = "agent" | "command" | "monitor" | "wakeup" | "cron" | "unknown";
+export type LiveKind = "agent" | "command" | "monitor" | "wakeup" | "cron" | "workflow" | "unknown";
 
 export type LiveSchedule = {
   schedule_id: string,
@@ -1414,6 +1416,7 @@ export type LiveSubagent = {
   long_run_notes?: boolean | null,
   due_in_ms?: number | null,
   retry?: ApiRetry | null,
+  workflow?: WorkflowProgress | null,
 };
 
 export type LocalMcpServer = {
@@ -2596,6 +2599,25 @@ export type WorkerFrame = {
 } | {
   "type": "error",
   "payload": WireError,
+};
+
+export type WorkflowAgent = {
+  label: string,
+  phase?: number | null,
+  state: WorkflowAgentState,
+  activity?: string | null,
+  error?: string | null,
+  total_tokens?: number | null,
+  tool_uses?: number | null,
+  start_ms?: number | null,
+  duration_ms?: number | null,
+};
+
+export type WorkflowAgentState = "queued" | "running" | "done" | "failed" | "stopped" | "unknown";
+
+export type WorkflowProgress = {
+  phases: Array<string>,
+  agents: Array<WorkflowAgent>,
 };
 
 export type Workspace = {

@@ -5137,6 +5137,90 @@ a.relay-peer {
   display: none;
 }
 
+/* A Workflow's card: a line for each phase, and under it, opened, one for each of its agents. */
+.wf-list {
+  margin: 0 0 0 30px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.wf-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.wf-row > * {
+  flex: none;
+}
+.wf-row > :is(.mark, .pulse-dot, .wf-wait) {
+  width: 13px;
+  justify-content: center;
+}
+.wf-row > .pulse-dot {
+  width: 8px;
+  margin: 0 2.5px;
+}
+.wf-row > .wf-wait {
+  width: 8px;
+  height: 8px;
+  margin: 0 2.5px;
+  border: 1.5px solid var(--muted);
+  border-radius: 50%;
+}
+.wf-agent {
+  padding-left: 21px;
+}
+.wf-name {
+  color: var(--text);
+}
+.wf-agent .wf-name {
+  color: var(--text2);
+}
+.wf-count {
+  color: var(--muted);
+}
+.wf-row > :is(.wf-name, .wf-what) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wf-row > .wf-what {
+  flex-shrink: 1000;
+  color: var(--muted);
+}
+.subagent-status > .wf-words {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wf-script {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: 12.5px var(--sans);
+  color: var(--muted);
+  cursor: pointer;
+}
+.wf-script[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
+}
+.layout-phone :is(.wf-list, .wf-script) {
+  margin-left: 0;
+}
+
 .layout-phone .subagent {
   padding: 10px 12px;
   gap: 4px;

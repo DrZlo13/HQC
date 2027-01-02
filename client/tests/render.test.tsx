@@ -155,6 +155,7 @@ describe("every example event renders", () => {
         f !== "event.agent.delta.reset.json" &&
         f !== "event.subagents.live.json" &&
         f !== "event.subagents.live.retry.json" &&
+        f !== "event.subagents.live.workflow.json" &&
         f !== "event.retraction.json" &&
         f !== "event.tokens.rate.json" &&
         f !== "event.tasks.json" &&
@@ -6450,5 +6451,249 @@ describe("goal", () => {
     expect(lines[2].querySelector(".goal-reason")!.textContent).toBe("The build is still red.");
     // What the runtime did not say is left out.
     expect(lines[3].textContent).toBe("Goal achieved");
+  });
+});
+
+describe("a Workflow's card (SPEC §6, since 0.415)", () => {
+  const SCRIPT = "export const meta = {\n  name: 'review',\n  description: 'Review the changes',\n}\n";
+  const launched = (seq: number) =>
+    ev("event.tool.result", (e) => {
+      e.seq = seq;
+      e.ts = "2026-10-22T10:00:02Z";
+      e.payload = {
+        call_id: "toolu_01Flow",
+        result_preview: "Workflow launched in background. Task ID: wg2gtpkim\nSummary: Stop probe",
+        error: false,
+      };
+    });
+  const started = () => {
+    const t = new Timeline();
+    t.apply(call(1, "toolu_01Flow", "Workflow", { script: SCRIPT }));
+    return t;
+  };
+  const running = () => {
+    const t = started();
+    t.apply(launched(2));
+    t.apply(ev("event.subagents.live.workflow"));
+    t.liveAgentsAt = NOW;
+    return t;
+  };
+  const card = () => root.querySelector('section[aria-label="Workflow"]')!;
+  const status = () => card().querySelector(".subagent-status")!.textContent;
+  const marks = (row: Element) => row.querySelector('[role="img"]')!.getAttribute("aria-label");
+  const phases = () =>
+    [...card().querySelectorAll(".wf-phase")].map((r) => [
+      marks(r),
+      r.querySelector(".wf-name")!.textContent,
+      r.querySelector(".wf-count")!.textContent,
+      r.querySelector(".subagent-stats")!.textContent,
+    ]);
+  const agents = () =>
+    [...card().querySelectorAll(".wf-agent")].map((r) => [
+      marks(r),
+      r.querySelector(".wf-name")!.textContent,
+      r.querySelector(".wf-what")!.textContent,
+      r.querySelector(".subagent-stats")!.textContent,
+    ]);
+  const click = (sel: string) => act(() => void card().querySelector<HTMLButtonElement>(sel)!.click());
+
+  it("is a block of its own in place of the call's row", () => {
+    const t = started();
+    t.apply(call(3, "b", "Read", { file_path: "a.txt" }));
+    expect(buildFeed(t.items(), t, "separate").map((b) => b.kind)).toEqual(["workflow", "tools"]);
+  });
+
+  it("running, closed: the phase it is in, its counts and a line per phase, ticking", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let clock = NOW;
+      show(running(), { now: () => clock });
+      expect(root.querySelector(".tool-group")).toBeNull();
+      expect(card().classList.contains("subagent-running")).toBe(true);
+      expect(card().querySelector(".subagent-label")!.textContent).toBe("Workflow:");
+      expect(card().querySelector(".subagent-task")!.textContent).toBe("Review the changed files");
+      expect(card().querySelector(".wf-words")!.textContent).toBe("Verify · 2 of 4 agents done");
+      expect(card().querySelector(".subagent-status .subagent-stats")!.textContent).toBe(
+        "248.4k tokens · 61 tools · 2m 40s",
+      );
+      expect(phases()).toEqual([
+        ["done", "Review", "2 of 2 agents", "1m 12s"],
+        ["running", "Verify", "0 of 2 agents", "52s"],
+      ]);
+      expect(agents()).toEqual([]);
+      await act(async () => {
+        clock += 2000;
+        vi.advanceTimersByTime(1000);
+      });
+      expect(phases()[1][3]).toBe("54s");
+      expect(phases()[0][3]).toBe("1m 12s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("open: each phase's agents, then the script and result behind a button", () => {
+    show(running());
+    click(".subagent-head");
+    expect(agents()).toEqual([
+      ["done", "review:bugs", "", "61.2k · 1m 12s"],
+      ["error", "review:security", "API error 529", "12.4k · 21s"],
+      ["running", "verify:bugs", "Bash: cargo test", "22.3k · 52s"],
+      ["not started", "verify:docs", "", ""],
+    ]);
+    expect(card().querySelector(".tool-row-body")).toBeNull();
+    expect(card().querySelector(".wf-script")!.textContent).toBe("Script and result");
+    click(".wf-script");
+    expect(card().querySelector(".tool-row-body")!.textContent).toContain("Review the changes");
+  });
+
+  it("without phases shows two lines closed and its agents open", () => {
+    const t = started();
+    t.apply(
+      ev("event.subagents.live.workflow", (e) => {
+        e.payload.agents[0].workflow = { phases: [], agents: [{ label: "one", state: "running", start_ms: 1, duration_ms: 1000 }] };
+      }),
+    );
+    show(t);
+    expect(card().querySelector(".wf-words")!.textContent).toBe("0 of 1 agent done");
+    expect(card().querySelector(".wf-list")).toBeNull();
+    click(".subagent-head");
+    expect(agents()).toEqual([["running", "one", "", "1s"]]);
+  });
+
+  it("done: its run time, what the notification's usage says and its last phases; the notification stays a line", () => {
+    const t = started();
+    t.apply(launched(2));
+    t.apply(
+      ev("event.system.workflow_notification", (e) => {
+        e.seq = 61;
+        e.ts = "2026-10-22T10:02:41Z";
+        e.payload.status = "completed";
+        e.payload.usage = { total_tokens: 33_257, tool_uses: 2, duration_ms: 12_784 };
+        e.payload.workflow.agents[1].state = "done";
+      }),
+    );
+    expect(buildFeed(t.items(), t, "separate").map((b) => b.kind)).toEqual(["workflow", "task"]);
+    show(t);
+    expect(card().classList.contains("subagent-done")).toBe(true);
+    expect(card().querySelector(".subagent-task")!.textContent).toBe("Stop probe");
+    expect(status()).toBe("Done · 2m 40s33.3k tokens · 2 tools");
+    expect(phases()).toEqual([["done", "Work", "2 of 2 agents", "1s"]]);
+  });
+
+  it("stopped: its phases and agents are marked stopped", () => {
+    const t = started();
+    t.apply(ev("event.system.workflow_notification"));
+    show(t);
+    expect(status()).toBe("Stopped");
+    expect(phases()).toEqual([["stopped", "Work", "1 of 2 agents", "1s"]]);
+    click(".subagent-head");
+    expect(agents().map((a) => a[0])).toEqual(["done", "stopped"]);
+  });
+
+  it("stopped with an agent still queued: its phase is stopped, not unstarted", () => {
+    const t = started();
+    t.apply(
+      ev("event.system.workflow_notification", (e) => {
+        e.payload.workflow = {
+          phases: ["Work", "After"],
+          agents: [
+            { label: "one", phase: 0, state: "done", start_ms: 1, duration_ms: 1000 },
+            { label: "two", phase: 0, state: "queued" },
+            { label: "three", phase: 0, state: "running", activity: "Bash: sleep 60", start_ms: 1, duration_ms: 1000 },
+          ],
+        };
+      }),
+    );
+    show(t);
+    expect(phases()).toEqual([
+      ["stopped", "Work", "1 of 3 agents", "1s"],
+      ["not started", "After", "", ""],
+    ]);
+    click(".subagent-head");
+    expect(agents()[2]).toEqual(["stopped", "three", "", "1s"]);
+  });
+
+  it("a phase whose every agent failed has the cross", () => {
+    const t = started();
+    t.apply(
+      ev("event.subagents.live.workflow", (e) => {
+        for (const a of e.payload.agents[0].workflow.agents) if (a.phase === 0) a.state = "failed";
+      }),
+    );
+    show(t);
+    expect(phases()[0][0]).toBe("error");
+  });
+
+  it("before a result waits for permission while its request is open, and is stopped once its turn ended", () => {
+    const asked = (seq: number, call_id?: string) =>
+      ev("event.approval.request", (e) => {
+        e.seq = seq;
+        e.payload.tool = "Workflow";
+        e.payload.call_id = call_id;
+        delete e.payload.subagent;
+        delete e.payload.approver;
+      });
+    const states = () => [...root.querySelectorAll('section[aria-label="Workflow"] .subagent-status')].map((s) => s.textContent);
+    const t = started();
+    t.apply(asked(2));
+    show(t);
+    expect(states()).toEqual(["Waiting for permission"]);
+
+    // The request of the next turn's Workflow is not that of the one its lost turn left behind.
+    const lost = started();
+    lost.apply(
+      ev("event.agent.message", (e) => {
+        e.seq = 2;
+        e.payload.final = true;
+      }),
+    );
+    lost.apply(call(3, "toolu_02Flow", "Workflow", { script: SCRIPT }));
+    lost.apply(asked(4));
+    render(null, root);
+    show(lost);
+    expect(states()).toEqual(["Stopped", "Waiting for permission"]);
+
+    // Two of one batch: the request names its call.
+    const both = started();
+    both.apply(call(2, "toolu_02Flow", "Workflow", { script: SCRIPT }));
+    both.apply(asked(3, "toolu_02Flow"));
+    render(null, root);
+    show(both);
+    expect(states()).toEqual([expect.stringMatching(/^Running/), "Waiting for permission"]);
+  });
+
+  it("with no progress known says it is in the background and opens to the script and result", () => {
+    const t = started();
+    t.apply(launched(2));
+    show(t);
+    expect(status()).toBe("In background");
+    expect(card().querySelector(".subagent-task")!.textContent).toBe("Stop probe");
+    expect(card().querySelector(".wf-list")).toBeNull();
+    click(".subagent-head");
+    expect(card().querySelector(".wf-script")).toBeNull();
+    expect(card().querySelector(".tool-row-body")).not.toBeNull();
+  });
+
+  it("is titled by its script's description before a result, and failed by an error result", () => {
+    const t = started();
+    show(t);
+    expect(card().querySelector(".subagent-task")!.textContent).toBe("Review the changes");
+    const refused = started();
+    refused.apply(result(2, "toolu_01Flow", true));
+    render(null, root);
+    show(refused);
+    expect(card().classList.contains("subagent-failed")).toBe(true);
+  });
+
+  it("its notification is a line, not a subagent's end, when the call is not loaded", () => {
+    const t = new Timeline();
+    t.apply(
+      ev("event.system.workflow_notification", (e) => {
+        e.payload.status = "completed";
+        e.payload.usage = { total_tokens: 1, tool_uses: 1, duration_ms: 1 };
+      }),
+    );
+    expect(buildFeed(t.items(), t, "separate").map((b) => b.kind)).toEqual(["task"]);
   });
 });

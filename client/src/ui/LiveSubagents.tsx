@@ -1,13 +1,15 @@
-// The goal, the agent's task list, the subagents, the background commands and the timers of the
-// session (`system goal`, `tasks`, `subagents.live` and `schedules.live`, SPEC §6), pinned above
-// the input while the feed scrolls: one line each, led by "Subagent:", "Command:" (when the worker
-// says which), "Monitor:", "Wakeup:", "Cron:" or "Scheduled:". A subagent has its task and what it
-// does now (that it retries a request to the model API, while it does, or that it waits for
-// permission), then its tokens, tool calls and run time, which ticks here between the lists the
-// hub sends (a phone leaves out the word "tokens" and the tool calls); a command or a watcher has
-// only its description and run time. A timer, a wakeup or a cron job of the agent and a message
-// scheduled by the hub, has "in 12m 34s" instead, counting down to "due"; the line of a scheduled
-// message opens the list of the session's schedules (`schedulesList`) under the last of them.
+// The goal, the agent's task list, the subagents, the background commands, the Workflows and the
+// timers of the session (`system goal`, `tasks`, `subagents.live` and `schedules.live`, SPEC §6),
+// pinned above the input while the feed scrolls: one line each, led by "Subagent:", "Command:"
+// (when the worker says which), "Monitor:", "Workflow:", "Wakeup:", "Cron:" or "Scheduled:". A
+// subagent has its task and what it does now (that it retries a request to the model API, while it
+// does, or that it waits for permission), then its tokens, tool calls and run time, which ticks
+// here between the lists the hub sends (a phone leaves out the word "tokens" and the tool calls);
+// a command or a watcher has only its description and run time. A Workflow has its title, the
+// phase it is in and how many agents ended, then the same counts as a subagent. A timer, a wakeup
+// or a cron job of the agent and a message scheduled by the hub, has "in 12m 34s" instead, counting
+// down to "due"; the line of a scheduled message opens the list of the session's schedules
+// (`schedulesList`) under the last of them.
 // A session armed with a trigger (SPEC §16) has the line "Armed: webhook", its cron and the next
 // time of it, whose dot pulses while a run is under way; its two buttons give the trigger a new
 // URL (shown under the line, with Copy) and disarm it.
@@ -25,7 +27,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import type { AgentTask, LiveKind, LiveSchedule, LiveSubagent, SessionTrigger, SubagentHistory, TriggerUrl } from '../proto';
 import { Timeline, type Item } from '../timeline';
 import { FeedBlocks, SubagentPrompt, type ChatActions } from './cards';
-import { buildFeed, taskMark, taskStatusWord } from './feed';
+import { buildFeed, taskMark, taskStatusWord, workflowSummary, workflowWords } from './feed';
 import { useKeptOpen, useNow } from './hooks';
 import { IconBell, IconBellOff, IconChevronDown, IconChevronUp, IconRestart, IconStop, IconTarget, IconTrash } from './icons';
 import { count, elapsed, formatDay, retryLabel } from './labels';
@@ -53,6 +55,7 @@ const PREFIX: Record<LiveKind, string> = {
   monitor: 'Monitor: ',
   wakeup: 'Wakeup: ',
   cron: 'Cron: ',
+  workflow: 'Workflow: ',
 };
 
 /** What the line says: the word before, the task, what follows it (the task's activity, or a
@@ -485,6 +488,7 @@ function RowText({ row }: { row: Row }) {
 
 /** `age`: how long the list has been here; `asking`: as for `LiveSubagents`. */
 function agentRow(a: LiveSubagent, age: number, asking?: ReadonlyMap<string, string>): Row {
+  if (a.kind === 'workflow') return workflowRow(a, age);
   const waits = a.kind === 'wakeup' || a.kind === 'cron';
   const activity = activityOf(a);
   return {
@@ -507,6 +511,19 @@ function agentRow(a: LiveSubagent, age: number, asking?: ReadonlyMap<string, str
     timer: waits,
     stop: a.stoppable ? a.task_id : undefined,
     notes: a.long_run_notes,
+  };
+}
+
+function workflowRow(a: LiveSubagent, age: number): Row {
+  const words = a.workflow && workflowWords(workflowSummary(a.workflow, age, true));
+  return {
+    key: a.task_id,
+    prefix: PREFIX.workflow,
+    task: a.description,
+    after: words ? `: ${words}` : '',
+    right: <Stats cls="live-agents-stats" a={a} ms={a.duration_ms + Math.max(0, age)} />,
+    timer: false,
+    stop: a.stoppable ? a.task_id : undefined,
   };
 }
 
@@ -728,7 +745,7 @@ export function Stats({
 }
 
 /** As VS Code shows them: `950`, `155.3k`, `1.2M`. */
-function tokens(n: number): string {
+export function tokens(n: number): string {
   if (n < 1000) return String(n);
   return n < 1_000_000 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1_000_000).toFixed(1)}M`;
 }

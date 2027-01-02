@@ -31,7 +31,8 @@
 //!   `call_id`, then its `output_file` as
 //!   [`AdapterEvent::TaskOutput`], except for a task with `skip_transcript: true`, a
 //!   task that a subagent started or whose `task_started` said it runs in the foreground,
-//!   until a `task_updated` moves it to the background; the CLI's placeholder "This agent has
+//!   until a `task_updated` moves it to the background; a Workflow's also carries its last
+//!   progress (`workflow`, below); the CLI's placeholder "This agent has
 //!   not reported yet…" without `handback` while the latest `background_tasks_changed` still
 //!   holds the subagent, or a task of it, is no end: the latest one is handled when the
 //!   subagent stops counting (below); any other notification of a subagent is its end, also
@@ -86,6 +87,16 @@
 //!   `CronCreate` jobs (`kind` `wakeup` and `cron`, each with `due_in_ms`, not `stoppable`),
 //!   when a result of `ScheduleWakeup`, `CronCreate` or `CronDelete` or a `command_lifecycle`
 //!   of a wakeup or a cron fire changes them;
+//! - `system` `task_started` with `task_type: local_workflow` (the `Workflow` tool, checked live
+//!   on 2.1.354), not `ambient`, → a row of the same list, `kind` `workflow`, among the
+//!   commands', once `background_tasks_changed` lists the task (which it does before, without a
+//!   subagent as its parent): the `description` of the list's entry, else the `workflow_name`,
+//!   as its title, `stoppable`, its run time, and no long-run notes. Its `task_progress`
+//!   (several a second while its agents start and end) → the list again, with its
+//!   `total_tokens` and `tool_uses` and `workflow`: the phases and agents of
+//!   `workflow_progress`, the whole state each time, or the last one with the `toolCalls` of
+//!   `workflow_agent_tool_calls` ([`workflow_progress`]); the last state stays until the task's
+//!   `task_notification`;
 //! - `system` `background_tasks_changed` (`tasks`: the CLI's list of the session's running
 //!   background tasks, subagents and commands, its subagents' too) →
 //!   [`AdapterEvent::BackgroundTasks`] with the number of those neither `ambient` nor
@@ -218,8 +229,8 @@ use hqc_proto::event::{
     AgentTask, AnswerInput, ApiRetry, ApprovalCanonical, ApprovalOption, Author, CancelReason,
     ClarifyAction, ClarifyAnswer, ClarifyQuestion, ContextCompacted, CostTokens, Event, EventKind,
     GoalStatus, GrantPlace, LiveKind, LiveSubagent, ModelCost, OptionGrant, Patch, PatchHunk,
-    RequestSubagent, SessionState, TaskStatus, TaskUsage, GOAL, MODEL_NOT_SWITCHED,
-    OPTION_SERVER_ALWAYS, OPTION_SERVER_SESSION,
+    RequestSubagent, SessionState, TaskStatus, TaskUsage, WorkflowAgent, WorkflowAgentState,
+    WorkflowProgress, GOAL, MODEL_NOT_SWITCHED, OPTION_SERVER_ALWAYS, OPTION_SERVER_SESSION,
 };
 use hqc_proto::frame::{
     is_slash_command, Activity, LeftoverCommand, LongRun, PermissionMode, SessionInput,
@@ -243,6 +254,15 @@ pub const PREVIEW_LIMIT: usize = 4096;
 pub const PATCH_LIMIT: usize = 16 * 1024;
 const PATCH_LINE: usize = 3;
 const PATCH_HUNK: usize = 60;
+
+/// How long a phase's title and an agent's label, activity and error of a Workflow are at most,
+/// in bytes: the client shows one line of each, and 1000 agents, the most the CLI runs in one
+/// Workflow, stay under [`WORKFLOW_LIMIT`].
+const WORKFLOW_TEXT: usize = 200;
+/// The most the progress of the Workflows in one message takes as JSON, all its rows together:
+/// the hub drops the connection on a message over 1 MiB, again on every reconnect when it is a
+/// stored event. One past it goes without its progress.
+const WORKFLOW_LIMIT: usize = 640 * 1024;
 
 /// How far past now a cron job's due time may lie for it to be the job a fire belongs to
 /// (`oneShotMaxMs` of the CLI's defaults: it fires a one-shot job that much early at most).
@@ -489,8 +509,8 @@ struct QuietInput {
     started: bool,
 }
 
-/// A subagent of [`Core::live`], a command or a Monitor of [`Core::live_commands`], the wakeup
-/// of [`Core::wakeup_row`], or a job of [`Core::cron_jobs`].
+/// A subagent of [`Core::live`], a command, a Monitor or a Workflow of [`Core::live_tasks`], the
+/// wakeup of [`Core::wakeup_row`], or a job of [`Core::cron_jobs`].
 #[derive(Debug)]
 struct LiveAgent {
     /// What the row is.
@@ -526,6 +546,35 @@ impl LiveAgent {
             call_id: call_id.map(str::to_owned),
             retry: None,
         }
+    }
+}
+
+/// A Workflow whose `task_started` came ([`Core::workflows`]).
+#[derive(Debug)]
+struct WorkflowRun {
+    /// Its `workflow_name`: the row's title when the list gives no `description`.
+    name: String,
+    /// When its `task_started` came.
+    since: Instant,
+    /// `start_time` of its entry in the CLI's list, in epoch ms of this machine, from which the
+    /// `startedAt` of its agents is counted.
+    started_ms: Option<u64>,
+    /// The latest `workflow_progress`, as the CLI sent it: what is sent on is made from it each
+    /// time ([`workflow_progress`]), as the run time of a running agent is counted then.
+    progress: Vec<Value>,
+}
+
+impl WorkflowRun {
+    /// Its state as sent, its size taken off `left` ([`WORKFLOW_LIMIT`]); none before the CLI
+    /// said any, nor when it is over what is left.
+    fn state(&self, left: &mut usize) -> Option<WorkflowProgress> {
+        if self.progress.is_empty() {
+            return None;
+        }
+        let state = workflow_progress(&self.progress, self.started_ms, epoch_ms());
+        let size = serde_json::to_vec(&state).map_or(usize::MAX, |b| b.len());
+        *left = left.checked_sub(size)?;
+        Some(state)
     }
 }
 
@@ -621,11 +670,11 @@ pub struct Core {
     /// The subagents of the count last reported, in the order they started, with what the CLI
     /// said of each ([`AdapterEvent::LiveSubagents`]).
     live: Vec<LiveAgent>,
-    /// The main agent's background shell commands and Monitor watchers of
+    /// The main agent's background shell commands, Monitor watchers and Workflows of
     /// [`Core::background`], in the order they became rows, sent after [`Core::live`]
-    /// ([`Core::update_live_commands`]). Apart from it: they are no subagents and never change
+    /// ([`Core::update_live_tasks`]). Apart from it: they are no subagents and never change
     /// the subagent count.
-    live_commands: Vec<LiveAgent>,
+    live_tasks: Vec<LiveAgent>,
     /// Ids of the `Monitor` `tool_use` blocks of `assistant` lines, the agent's and its
     /// subagents', until the `task_started` that names one in `tool_use_id`.
     monitor_calls: HashSet<String>,
@@ -633,6 +682,8 @@ pub struct Core {
     /// Monitor's task as `local_bash` without `ambient`, nothing in the list tells it from a
     /// command), and when the first came, until the task's `task_notification`.
     bash_tasks: HashMap<String, (bool, Instant)>,
+    /// `local_workflow` tasks by `task_id`, from `task_started` until `task_notification`.
+    workflows: HashMap<String, WorkflowRun>,
     /// Ids of the main agent's `ScheduleWakeup` `tool_use` blocks, until their result.
     wakeup_calls: HashSet<String>,
     /// The `reason` of each call of [`Core::wakeup_calls`].
@@ -640,7 +691,7 @@ pub struct Core {
     /// When the wakeup the main agent armed last is due, in epoch ms (the `scheduledFor` of
     /// its `ScheduleWakeup` result), until it starts or a later call replaces or stops it.
     wakeup: Option<i64>,
-    /// The row of [`Core::wakeup`], sent after [`Core::live_commands`]; none exactly when
+    /// The row of [`Core::wakeup`], sent after [`Core::live_tasks`]; none exactly when
     /// `wakeup` is none.
     wakeup_row: Option<LiveAgent>,
     /// The main agent's `CronCreate` calls until their result: call id → (`cron`, `prompt`).
@@ -848,9 +899,10 @@ impl Core {
             subagents_reported: 0,
             quiet_reported: false,
             live: Vec::new(),
-            live_commands: Vec::new(),
+            live_tasks: Vec::new(),
             monitor_calls: HashSet::new(),
             bash_tasks: HashMap::new(),
+            workflows: HashMap::new(),
             wakeup_calls: HashSet::new(),
             wakeup_reasons: HashMap::new(),
             wakeup: None,
@@ -1083,7 +1135,7 @@ impl Core {
     }
 
     /// Whether [`Core::long_runs`] watches the row `r` of [`Core::live`] or
-    /// [`Core::live_commands`]: a subagent or a background command (no Monitor, wakeup or
+    /// [`Core::live_tasks`]: a subagent or a background command (no Monitor, wakeup or
     /// cron job) that the CLI does not run in the foreground of the main agent's turn
     /// ([`Core::foreground`]: a note would wait for its end) and that is not a subagent started
     /// by a subagent that still runs (its parent waits for it, as for the commands of
@@ -1094,7 +1146,7 @@ impl Core {
             && self.parent_of(&r.task_id).is_none()
     }
 
-    /// Each task [`Core::long_run_watched`] of [`Core::live`] and [`Core::live_commands`] that
+    /// Each task [`Core::long_run_watched`] of [`Core::live`] and [`Core::live_tasks`] that
     /// has run through another [`Core::long_run_note`] since the last call → one
     /// [`AdapterEvent::LongRuns`] with all of them. Not watched besides: a task the owner
     /// turned the notes off for ([`Core::set_long_run_notes`]) and one that is gone. A task
@@ -1106,7 +1158,7 @@ impl Core {
         self.long_run_notes_off.retain(|id| {
             self.live
                 .iter()
-                .chain(&self.live_commands)
+                .chain(&self.live_tasks)
                 .any(|r| r.task_id == *id)
         });
         let mut out: Vec<Action> = self.report_quiet().into_iter().collect();
@@ -1116,7 +1168,7 @@ impl Core {
         let watched: Vec<&LiveAgent> = self
             .live
             .iter()
-            .chain(&self.live_commands)
+            .chain(&self.live_tasks)
             .filter(|r| self.long_run_watched(r))
             .filter(|r| !self.long_run_notes_off.contains(&r.task_id))
             .collect();
@@ -1507,13 +1559,13 @@ impl Core {
     }
 
     /// Stop task `task_id` alone, a `stoppable` row of [`AdapterEvent::LiveSubagents`], a
-    /// subagent, a command or a Monitor (2.1.312 registers a Monitor's task as `local_bash`, and
-    /// `stop_task` stops a task as its type does): `control_request {subtype: stop_task,
-    /// task_id}`. The CLI answers
-    /// `success` with `{}`, also for a task it does not know or one that has ended, or an error
-    /// with the reason it did not stop it; a stopped subagent then ends with `task_updated` and
-    /// `task_notification` `stopped`, as any end of it (by the 2.1.312 code, not checked live); a
-    /// command ends so too (checked live on 2.1.312).
+    /// subagent, a command, a Monitor or a Workflow (2.1.312 registers a Monitor's task as
+    /// `local_bash`, and `stop_task` stops a task as its type does): `control_request {subtype:
+    /// stop_task, task_id}`. The CLI answers `success` with `{}`, also for a task it does not know
+    /// or one that has ended, or an error with the reason it did not stop it; a stopped subagent
+    /// then ends with `task_updated` and `task_notification` `stopped`, as any end of it (by the
+    /// 2.1.312 code, not checked live); a command ends so too (checked live on 2.1.312), and a
+    /// Workflow (2.1.354).
     pub fn stop_task(&self, task_id: &str) -> Action {
         Action::Write(json!({
             "type": "control_request",
@@ -1933,6 +1985,21 @@ impl Core {
                     out.extend(self.report_quiet());
                     if let Some(id) = v["task_id"]
                         .as_str()
+                        .filter(|_| v["task_type"] == "local_workflow" && v["ambient"] != true)
+                    {
+                        self.workflows
+                            .entry(id.to_owned())
+                            .or_insert_with(|| WorkflowRun {
+                                name: v["workflow_name"].as_str().unwrap_or("").to_owned(),
+                                since: Instant::now(),
+                                started_ms: None,
+                                progress: Vec::new(),
+                            });
+                        // Its row comes now, as a command's.
+                        out.extend(self.report_subagents(None));
+                    }
+                    if let Some(id) = v["task_id"]
+                        .as_str()
                         .filter(|_| v["task_type"] == "local_bash")
                     {
                         let monitor = v["tool_use_id"]
@@ -2254,6 +2321,7 @@ impl Core {
                 task_id: None,
                 from_session_id: None,
                 usage: None,
+                workflow: None,
                 fork: None,
                 compaction: None,
                 model: kept.clone(),
@@ -2879,11 +2947,11 @@ impl Core {
         vec![self.foreground_calls()]
     }
 
-    /// Task `id` has a row in [`Core::live`] or [`Core::live_commands`].
+    /// Task `id` has a row in [`Core::live`] or [`Core::live_tasks`].
     fn has_row(&self, id: &str) -> bool {
         self.live
             .iter()
-            .chain(&self.live_commands)
+            .chain(&self.live_tasks)
             .any(|r| r.task_id == id)
     }
 
@@ -3024,12 +3092,12 @@ impl Core {
             .collect()
     }
 
-    /// The `task_id`s of the rows of [`Core::live`] and [`Core::live_commands`] that
+    /// The `task_id`s of the rows of [`Core::live`] and [`Core::live_tasks`] that
     /// [`Core::long_runs`] watches ([`Core::long_run_watched`]).
     fn watched_rows(&self) -> BTreeSet<String> {
         self.live
             .iter()
-            .chain(&self.live_commands)
+            .chain(&self.live_tasks)
             .filter(|r| self.long_run_watched(r))
             .map(|r| r.task_id.clone())
             .collect()
@@ -3074,7 +3142,7 @@ impl Core {
     }
 
     /// [`AdapterEvent::LiveSubagents`] when the subagents of [`Core::running_subagents`] or a
-    /// title differ from those last reported, or [`Core::live_commands`] changed.
+    /// title differ from those last reported, or [`Core::live_tasks`] changed.
     /// [`Core::live`] keeps exactly those subagents; one the CLI's list counts before its
     /// `task_started` has no title until that comes.
     fn report_live(&mut self) -> Option<Action> {
@@ -3098,48 +3166,64 @@ impl Core {
                 .push(LiveAgent::new(LiveKind::Agent, id, "", call));
             changed = true;
         }
-        changed |= self.update_live_commands();
+        changed |= self.update_live_tasks();
         changed.then(|| self.live_list())
     }
 
-    /// Brings [`Core::live_commands`] to the main agent's background shell commands and
-    /// Monitor watchers of the latest `background_tasks_changed` list ([`Core::background`]:
-    /// none is `ambient`, no activity, the SDK says): `task_type: local_bash`, its
-    /// `task_started` come (a task joins the list before it, and only that tells a Monitor's
-    /// task from a command's, [`Core::bash_tasks`]), and no subagent of [`Core::parent`] (none,
-    /// an `ambient` task, or one that has reported): a subagent that counts stands for its
-    /// commands with its own row. A new one goes last, a changed `description` replaces its
-    /// row's, one that no longer qualifies goes. Whether anything changed.
-    fn update_live_commands(&mut self) -> bool {
-        let listed: Vec<(String, String, Instant, LiveKind)> = self
-            .background
-            .iter()
-            .filter(|t| t["task_type"] == "local_bash" && self.parent(t).is_none())
-            .filter_map(|t| {
-                let id = t["task_id"].as_str()?;
-                let (monitor, started) = self.bash_tasks.get(id)?;
-                let kind = if *monitor {
-                    LiveKind::Monitor
-                } else {
-                    LiveKind::Command
-                };
-                Some((
-                    id.to_owned(),
-                    t["description"].as_str().unwrap_or("").to_owned(),
-                    *started,
-                    kind,
-                ))
-            })
-            .collect();
-        let before = self.live_commands.len();
-        self.live_commands
+    /// Brings [`Core::live_tasks`] to the main agent's background shell commands, Monitor
+    /// watchers and Workflows of the latest `background_tasks_changed` list
+    /// ([`Core::background`]: none is `ambient`, no activity, the SDK says): `task_type:
+    /// local_bash` or `local_workflow`, its `task_started` come (a task joins the list before
+    /// it, and only that tells a Monitor's task from a command's, [`Core::bash_tasks`]), and no
+    /// subagent of [`Core::parent`] (none, an `ambient` task, or one that has reported): a
+    /// subagent that counts stands for its tasks with its own row. A new one goes last, a
+    /// changed `description` replaces its row's, one that no longer qualifies goes. Whether
+    /// anything changed.
+    fn update_live_tasks(&mut self) -> bool {
+        let mut listed: Vec<(String, String, Instant, LiveKind)> = Vec::new();
+        for t in &self.background {
+            let Some(id) = t["task_id"].as_str() else {
+                continue;
+            };
+            if self.parent(t).is_some() {
+                continue;
+            }
+            let mut description = t["description"].as_str().unwrap_or("");
+            let (started, kind) = match t["task_type"].as_str() {
+                Some("local_bash") => {
+                    let Some((monitor, started)) = self.bash_tasks.get(id) else {
+                        continue;
+                    };
+                    let kind = if *monitor {
+                        LiveKind::Monitor
+                    } else {
+                        LiveKind::Command
+                    };
+                    (*started, kind)
+                }
+                Some("local_workflow") => {
+                    let Some(run) = self.workflows.get_mut(id) else {
+                        continue;
+                    };
+                    run.started_ms = t["start_time"].as_u64();
+                    if description.is_empty() {
+                        description = &run.name;
+                    }
+                    (run.since, LiveKind::Workflow)
+                }
+                _ => continue,
+            };
+            listed.push((id.to_owned(), description.to_owned(), started, kind));
+        }
+        let before = self.live_tasks.len();
+        self.live_tasks
             .retain(|c| listed.iter().any(|(id, _, _, _)| *id == c.task_id));
-        let mut changed = self.live_commands.len() != before;
+        let mut changed = self.live_tasks.len() != before;
         for (id, description, started, kind) in listed {
-            // Without a description it is the whole command, which may run to any length; the
-            // row shows one line of it.
+            // Without a description a command's is the whole command, which may run to any
+            // length; the row shows one line of it.
             let title = preview(&description, PREVIEW_LIMIT);
-            match self.live_commands.iter_mut().find(|c| c.task_id == id) {
+            match self.live_tasks.iter_mut().find(|c| c.task_id == id) {
                 Some(c) if c.title == title => {}
                 Some(c) => {
                     c.title = title;
@@ -3152,7 +3236,7 @@ impl Core {
                     let mut c = LiveAgent::new(kind, &id, "", call);
                     c.title = title;
                     c.since = started;
-                    self.live_commands.push(c);
+                    self.live_tasks.push(c);
                     changed = true;
                 }
             }
@@ -3185,8 +3269,14 @@ impl Core {
 
     /// `system/task_progress` (2.1.312: `description` is what the subagent does now, `usage`
     /// its `total_tokens` and `tool_uses` so far) of a subagent of [`Core::live`]: the list
-    /// again.
+    /// again; so of a Workflow ([`Core::on_workflow_progress`]).
     fn on_task_progress(&mut self, v: &Value) -> Vec<Action> {
+        if v["task_id"]
+            .as_str()
+            .is_some_and(|id| self.workflows.contains_key(id))
+        {
+            return self.on_workflow_progress(v);
+        }
         let Some(a) = self
             .live
             .iter_mut()
@@ -3195,6 +3285,38 @@ impl Core {
             return vec![];
         };
         a.activity = v["description"].as_str().map(text);
+        a.total_tokens = v["usage"]["total_tokens"].as_u64();
+        a.tool_uses = v["usage"]["tool_uses"].as_u64();
+        vec![self.live_list()]
+    }
+
+    /// `system/task_progress` of a Workflow (2.1.354): `usage`, and either `workflow_progress`,
+    /// the whole state, or only `workflow_agent_tool_calls`, the tool calls of some agents by
+    /// their `index`: the list again.
+    fn on_workflow_progress(&mut self, v: &Value) -> Vec<Action> {
+        let id = v["task_id"].as_str().unwrap_or("");
+        let Some(run) = self.workflows.get_mut(id) else {
+            return vec![];
+        };
+        if let Some(whole) = v["workflow_progress"].as_array() {
+            run.progress.clone_from(whole);
+        }
+        for c in v["workflow_agent_tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let agent = run
+                .progress
+                .iter_mut()
+                .find(|a| a["type"] == "workflow_agent" && a["index"] == c["index"]);
+            if let Some(a) = agent {
+                a["toolCalls"] = c["toolCalls"].clone();
+            }
+        }
+        let Some(a) = self.live_tasks.iter_mut().find(|a| a.task_id == id) else {
+            return vec![];
+        };
         a.total_tokens = v["usage"]["total_tokens"].as_u64();
         a.tool_uses = v["usage"]["tool_uses"].as_u64();
         vec![self.live_list()]
@@ -3319,19 +3441,20 @@ impl Core {
         out
     }
 
-    /// [`Core::live`], [`Core::live_commands`], [`Core::wakeup_row`], then [`Core::cron_jobs`],
+    /// [`Core::live`], [`Core::live_tasks`], [`Core::wakeup_row`], then [`Core::cron_jobs`],
     /// as sent: the run time of each, and the time to the fire of a wakeup and a job, counted
-    /// now; a subagent, a command and a Monitor are `stoppable` ([`Core::stop_task`]), a wakeup
-    /// and a job, no tasks of the CLI, are not. A row [`Core::long_runs`] watches carries
-    /// `long_run_notes`: whether the notes about it are on.
+    /// now; a subagent, a command, a Monitor and a Workflow are `stoppable`
+    /// ([`Core::stop_task`]), a wakeup and a job, no tasks of the CLI, are not. A row
+    /// [`Core::long_runs`] watches carries `long_run_notes`: whether the notes about it are on.
     fn live_list(&self) -> Action {
         let now = epoch_ms();
         let due_in =
             |due: Option<i64>| due.map(|d| u64::try_from(d.saturating_sub(now)).unwrap_or(0));
+        let mut left = WORKFLOW_LIMIT;
         Action::Emit(AdapterEvent::LiveSubagents(
             self.live
                 .iter()
-                .chain(&self.live_commands)
+                .chain(&self.live_tasks)
                 .map(|a| (a, None))
                 .chain(self.wakeup_row.iter().map(|a| (a, due_in(self.wakeup))))
                 .chain(self.cron_jobs.iter().map(|j| (&j.row, due_in(j.due))))
@@ -3347,8 +3470,15 @@ impl Core {
                     due_in_ms,
                     stoppable: matches!(
                         a.kind,
-                        LiveKind::Agent | LiveKind::Command | LiveKind::Monitor
+                        LiveKind::Agent
+                            | LiveKind::Command
+                            | LiveKind::Monitor
+                            | LiveKind::Workflow
                     ),
+                    workflow: self
+                        .workflows
+                        .get(&a.task_id)
+                        .and_then(|w| w.state(&mut left)),
                     retry: a.retry.as_ref().map(|(_, r)| r.clone()),
                     long_run_notes: (self.long_run_note.is_some() && self.long_run_watched(a))
                         .then(|| !self.long_run_notes_off.contains(&a.task_id)),
@@ -4197,13 +4327,16 @@ impl Core {
     /// The end of the task of `task_notification` `v` ([`Core::on_task_notification`]). The
     /// line carries the task's `tool_use_id` (the notification's, else that of its
     /// `task_started`, [`Core::task_calls`]) as `call_id`, and the notification's `status`,
-    /// `task_id` and `usage`; its `output_file` follows it as [`AdapterEvent::TaskOutput`].
-    /// One with `skip_transcript: true` gives no line. A task `stopped` that this process did
-    /// not see start died with an earlier process (a worker restart): its `usage` counts up to
-    /// the notice, not to the end, so the line has none (#220).
+    /// `task_id` and `usage`, a Workflow's its last progress too; its `output_file` follows it as
+    /// [`AdapterEvent::TaskOutput`]. One with `skip_transcript: true` gives no line. A task
+    /// `stopped` that this process did not see start died with an earlier process (a worker
+    /// restart): its `usage` counts up to the notice, not to the end, so the line has none (#220).
     fn on_task_ended(&mut self, v: &Value) -> Vec<Action> {
         let id = v["task_id"].as_str();
         let started = id.and_then(|id| self.task_calls.remove(id));
+        let workflow = id
+            .and_then(|id| self.workflows.remove(id))
+            .and_then(|w| w.state(&mut { WORKFLOW_LIMIT }));
         let usage = if v["status"] == "stopped" && started.is_none() {
             None
         } else {
@@ -4256,6 +4389,7 @@ impl Core {
                 task_id: id.map(str::to_owned),
                 from_session_id: None,
                 usage,
+                workflow,
                 fork: None,
                 compaction: None,
                 model: None,
@@ -4427,6 +4561,7 @@ impl Core {
                 task_id: None,
                 from_session_id: None,
                 usage: None,
+                workflow: None,
                 fork: None,
                 compaction,
                 model: None,
@@ -4479,6 +4614,7 @@ impl Core {
                 task_id: None,
                 from_session_id: None,
                 usage: None,
+                workflow: None,
                 fork: None,
                 compaction: None,
                 model: Some(kept.clone()),
@@ -5295,6 +5431,73 @@ pub fn args_preview(tool: &str, input: &Value) -> String {
     )
 }
 
+/// The `workflow_progress` of a Workflow's `task_progress` (2.1.354) as sent on: its phases by
+/// their `index`, its agents by theirs (the two kinds of entry come in any order, and an agent
+/// may have no phase). `state` `start` is queued until there is a `startedAt`; an agent with
+/// `endedWithRun` was cut by the end of the run, not failed. Its start is counted from
+/// `started_ms`, the start of the run; the run time of a running one, and of one the end of the
+/// run just cut, to `now`, and of another that ended without `durationMs` to its
+/// `lastProgressAt`.
+fn workflow_progress(entries: &[Value], started_ms: Option<u64>, now: i64) -> WorkflowProgress {
+    let of = |kind: &str| {
+        let mut of: Vec<&Value> = entries.iter().filter(|e| e["type"] == kind).collect();
+        of.sort_by_key(|e| e["index"].as_u64());
+        of
+    };
+    let line = |v: &Value| v.as_str().map(|s| preview(s, WORKFLOW_TEXT));
+    let phases = of("workflow_phase");
+    let agents = of("workflow_agent")
+        .into_iter()
+        .map(|a| {
+            let started = a["startedAt"].as_u64();
+            let state = match a["state"].as_str() {
+                _ if !a["endedWithRun"].is_null() => WorkflowAgentState::Stopped,
+                Some("start") if started.is_none() => WorkflowAgentState::Queued,
+                Some("start" | "progress") => WorkflowAgentState::Running,
+                Some("done") => WorkflowAgentState::Done,
+                Some("error") => WorkflowAgentState::Failed,
+                _ => WorkflowAgentState::Unknown,
+            };
+            let running = state == WorkflowAgentState::Running;
+            let tool = line(&a["lastToolName"]).filter(|_| running);
+            let end = match state {
+                WorkflowAgentState::Running | WorkflowAgentState::Stopped => {
+                    u64::try_from(now).ok()
+                }
+                _ => a["lastProgressAt"].as_u64(),
+            };
+            WorkflowAgent {
+                label: line(&a["label"]).unwrap_or_default(),
+                phase: phases
+                    .iter()
+                    .position(|p| !a["phaseIndex"].is_null() && p["index"] == a["phaseIndex"])
+                    .and_then(|i| u32::try_from(i).ok()),
+                state,
+                activity: tool.map(|tool| match line(&a["lastToolSummary"]) {
+                    Some(s) => preview(&format!("{tool}: {s}"), WORKFLOW_TEXT),
+                    None => tool,
+                }),
+                error: line(&a["error"]).filter(|_| state == WorkflowAgentState::Failed),
+                total_tokens: a["tokens"].as_u64(),
+                tool_uses: a["toolCalls"].as_u64(),
+                start_ms: started
+                    .zip(started_ms)
+                    .map(|(at, from)| at.saturating_sub(from)),
+                duration_ms: a["durationMs"]
+                    .as_u64()
+                    .or_else(|| started.zip(end).map(|(at, end)| end.saturating_sub(at))),
+            }
+        })
+        .collect();
+    WorkflowProgress {
+        phases: phases
+            .iter()
+            .map(|p| line(&p["title"]).unwrap_or_default())
+            .collect(),
+        agents,
+    }
+}
+
 /// `task_notification` `v` is the CLI's placeholder for a subagent that waits on its own
 /// background work before it reports: no `handback`, a `summary` that starts with
 /// [`NOT_REPORTED_YET`].
@@ -5518,6 +5721,7 @@ pub fn goal_event(session_id: Uuid, g: &GoalRecord) -> Event {
             task_id: None,
             from_session_id: None,
             usage: None,
+            workflow: None,
             fork: None,
             compaction: None,
             model: None,

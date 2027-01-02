@@ -923,6 +923,7 @@ fn local_failed(link: &HubLink, sid: Uuid, server: &str, code: &str, detail: &st
             task_id: None,
             from_session_id: None,
             usage: None,
+            workflow: None,
             fork: None,
             compaction: None,
             model: None,

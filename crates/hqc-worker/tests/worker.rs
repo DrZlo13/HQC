@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::*;
-use hqc_proto::event::{EventKind, LiveKind, LiveSubagent};
+use hqc_proto::event::{
+    EventKind, LiveKind, LiveSubagent, WorkflowAgent, WorkflowAgentState, WorkflowProgress,
+};
 use hqc_proto::frame::Hello;
 use hqc_worker::adapter::fake::{agent_event, agent_message, FakeAdapters, FakeCall};
 use hqc_worker::adapter::AdapterEvent;
@@ -1675,6 +1677,7 @@ fn cron_row(due_in_ms: Option<u64>) -> LiveSubagent {
         stoppable: false,
         due_in_ms,
         retry: None,
+        workflow: None,
         long_run_notes: None,
     }
 }
@@ -5964,6 +5967,7 @@ async fn live_subagents_are_sent_again_on_connect() {
         stoppable: true,
         due_in_ms: None,
         retry: None,
+        workflow: None,
         long_run_notes: None,
     };
     let wakeup = LiveSubagent {
@@ -5981,10 +5985,33 @@ async fn live_subagents_are_sent_again_on_connect() {
         due_in_ms: Some(10),
         ..wakeup.clone()
     };
+    let flow_agent = |state| WorkflowAgent {
+        label: "one".into(),
+        phase: None,
+        state,
+        activity: None,
+        error: None,
+        total_tokens: None,
+        tool_uses: None,
+        start_ms: Some(0),
+        duration_ms: Some(1000),
+    };
+    let flow = LiveSubagent {
+        task_id: "w1".into(),
+        kind: Some(LiveKind::Workflow),
+        workflow: Some(WorkflowProgress {
+            phases: vec![],
+            agents: vec![
+                flow_agent(WorkflowAgentState::Running),
+                flow_agent(WorkflowAgentState::Done),
+            ],
+        }),
+        ..agent.clone()
+    };
     adapters
         .emit(
             sid,
-            AdapterEvent::LiveSubagents(vec![agent.clone(), wakeup, due]),
+            AdapterEvent::LiveSubagents(vec![agent.clone(), wakeup, due, flow]),
         )
         .await;
     let first = live_agents(&mut c).await;
@@ -6005,6 +6032,10 @@ async fn live_subagents_are_sent_again_on_connect() {
     assert!((1..=1450).contains(&left), "{again}");
     // Due within the age: 0, not a wrapped number.
     assert_eq!(again[2]["due_in_ms"], 0, "{again}");
+    // A Workflow's running agent ran on meanwhile, its ended one did not.
+    let ran = |i: usize| again[3]["workflow"]["agents"][i]["duration_ms"].as_u64();
+    assert!(ran(0).unwrap() >= 1050, "{again}");
+    assert_eq!(ran(1), Some(1000), "{again}");
     // Its subagents ended, the agent runs on: the empty list is sent again, on every connect.
     adapters
         .emit(sid, AdapterEvent::LiveSubagents(vec![]))

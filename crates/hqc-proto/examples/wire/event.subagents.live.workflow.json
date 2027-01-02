@@ -1,0 +1,30 @@
+{
+  "session_id": "0199f3a2-7c10-7000-8000-000000000001",
+  "event_id": "0199f3a2-7c10-7000-8000-000000000124",
+  "ts": "2026-10-22T10:00:00Z",
+  "author": { "kind": "agent", "id": "0199f3a2-7c10-7000-8000-000000000001" },
+  "type": "subagents.live",
+  "payload": {
+    "agents": [
+      {
+        "task_id": "wv9g57s71",
+        "description": "Review the changed files",
+        "total_tokens": 248400,
+        "tool_uses": 61,
+        "duration_ms": 160000,
+        "call_id": "toolu_01Flow",
+        "kind": "workflow",
+        "stoppable": true,
+        "workflow": {
+          "phases": ["Review", "Verify"],
+          "agents": [
+            { "label": "review:bugs", "phase": 0, "state": "done", "total_tokens": 61200, "tool_uses": 12, "start_ms": 100, "duration_ms": 72000 },
+            { "label": "review:security", "phase": 0, "state": "failed", "error": "API error 529", "total_tokens": 12400, "tool_uses": 2, "start_ms": 100, "duration_ms": 21000 },
+            { "label": "verify:bugs", "phase": 1, "state": "running", "activity": "Bash: cargo test", "total_tokens": 22300, "tool_uses": 4, "start_ms": 108000, "duration_ms": 52000 },
+            { "label": "verify:docs", "phase": 1, "state": "queued" }
+          ]
+        }
+      }
+    ]
+  }
+}

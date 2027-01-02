@@ -36,6 +36,8 @@ interface Outgoing {
   ids: (string | undefined)[];
   /** The text is a reaction to a piece of an agent's text: the retry carries it too. */
   reaction?: Reaction;
+  /** The message waits for the end of the running turn: the retry carries it too. */
+  afterTurn?: boolean;
 }
 
 export class ChatSession {
@@ -423,9 +425,9 @@ export class ChatSession {
   /** Shows the message at once and reconciles it with the hub echo by `client_op_id`.
    *  Files are uploaded first (`POST /api/artifacts`), then the input carries their ids
    *  (SPEC §12). */
-  send(text: string, files: OutgoingFile[] = [], reaction?: Reaction): string {
+  send(text: string, files: OutgoingFile[] = [], reaction?: Reaction, afterTurn?: boolean): string {
     const op = newOpId();
-    this.keepOutgoing(op, { text, files, ids: [], reaction });
+    this.keepOutgoing(op, { text, files, ids: [], reaction, afterTurn });
     this.timeline.addPending(op, text, pendingFiles(files), reaction);
     this.post(op);
     return op;
@@ -495,8 +497,9 @@ export class ChatSession {
   private post(op: string): Promise<boolean> {
     const o = this.outgoing.get(op);
     if (!o) return Promise.resolve(false);
+    const extra: [Reaction?, boolean?] = o.afterTurn ? [o.reaction, true] : o.reaction ? [o.reaction] : [];
     return this.upload(o)
-      .then((ids) => this.api.input(this.id, o.text, op, ids, ...(o.reaction ? [o.reaction] : [])))
+      .then((ids) => this.api.input(this.id, o.text, op, ids, ...extra))
       .then(
         (ev) => {
           this.dropOutgoing(op);

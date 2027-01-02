@@ -4166,6 +4166,13 @@ fn ask_input(sid: Uuid, eid: Uuid) -> Value {
     v
 }
 
+/// A message the owner sent for after the turn (SPEC §17.2).
+fn after_turn_input(sid: Uuid, eid: Uuid, text: &str) -> Value {
+    let mut i = input(sid, eid, text);
+    i["after_turn"] = json!(true);
+    i
+}
+
 /// A run of a schedule, which never joins a running turn (SPEC §17.2).
 fn scheduled_input(sid: Uuid, eid: Uuid, text: &str) -> Value {
     let mut v = input(sid, eid, text);
@@ -4543,6 +4550,127 @@ async fn an_input_waits_for_the_end_of_an_own_turn_that_takes_none() {
         .await;
     adapters.accept_input(sid, b).await;
     assert_eq!(ack_of(&mut c, &fb).await["payload"], json!({"event_id": b}));
+    w.stop().await;
+}
+
+// SPEC §17.2: a message the owner sent for after the turn is not written into the running turn,
+// a later ordinary one is, and the held one runs as the next turn.
+#[tokio::test]
+async fn a_message_for_after_the_turn_runs_as_the_next_turn() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, b, u) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+
+    let fb = c
+        .frame("session.input", after_turn_input(sid, b, "next"))
+        .await;
+    let fu = c.frame("session.input", input(sid, u, "now")).await;
+    adapters
+        .wait_for("U into the turn", has_call(inject_call(sid, u)))
+        .await;
+    adapters.accept_input(sid, u).await;
+    assert_eq!(
+        ack_of(&mut c, &fu).await["payload"],
+        json!({"event_id": u, "joined": true})
+    );
+    assert_eq!(injected_calls(&adapters), [inject_call(sid, u)]);
+
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("B as a turn", has_call(input_call(sid, b)))
+        .await;
+    adapters.accept_input(sid, b).await;
+    assert_eq!(ack_of(&mut c, &fb).await["payload"], json!({"event_id": b}));
+    w.stop().await;
+}
+
+// SPEC §17.2: during a turn the runtime runs by itself a message for after the turn waits, so
+// that the turn does not take it, while a later ordinary one is handed over; it goes at that
+// turn's end.
+#[tokio::test]
+async fn a_message_for_after_the_turn_waits_for_the_runtimes_own_turn() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+    let (b, u) = (Uuid::now_v7(), Uuid::now_v7());
+
+    adapters.set_own_turn(true);
+    c.frame("session.input", after_turn_input(sid, b, "next"))
+        .await;
+    let fu = c.frame("session.input", input(sid, u, "now")).await;
+    adapters
+        .wait_for("U given", has_call(input_call(sid, u)))
+        .await;
+    assert!(!adapters.calls().contains(&input_call(sid, b)));
+    adapters.accept_input_joined(sid, u).await;
+    ack_of(&mut c, &fu).await;
+    adapters.set_own_turn(false);
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("B given", has_call(input_call(sid, b)))
+        .await;
+    w.stop().await;
+}
+
+// SPEC §17.2: Send now lets a message held for after the turn into the turn that runs, ours or
+// one of the runtime's own.
+#[tokio::test]
+async fn send_now_takes_a_message_for_after_the_turn_into_the_running_turn() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, b, d) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+
+    c.frame("session.input", after_turn_input(sid, b, "next"))
+        .await;
+    c.frame("session.input_now", input_ref("n-1", sid, b)).await;
+    assert_eq!(
+        c.expect("result").await["payload"],
+        json!({"request_id": "n-1", "sent_now": true})
+    );
+    adapters
+        .wait_for("B now", has_call(inject_now_call(sid, b)))
+        .await;
+    adapters.accept_input(sid, b).await;
+    adapters.end_turn(sid).await;
+
+    adapters.set_own_turn(true);
+    let fd = c
+        .frame("session.input", after_turn_input(sid, d, "later"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!adapters.calls().contains(&input_call(sid, d)));
+    c.frame("session.input_now", input_ref("n-2", sid, d)).await;
+    adapters
+        .wait_for("D given", has_call(input_call(sid, d)))
+        .await;
+    assert_eq!(
+        c.expect("result").await["payload"],
+        json!({"request_id": "n-2", "sent_now": true})
+    );
+    adapters.accept_input_joined(sid, d).await;
+    assert_eq!(
+        ack_of(&mut c, &fd).await["payload"],
+        json!({"event_id": d, "joined": true})
+    );
     w.stop().await;
 }
 
@@ -5027,7 +5155,9 @@ async fn carried_input_becomes_the_turn_and_the_rest_goes_back() {
 // SPEC §17.2: what the runtime drops after the person's Stop (Claude Code cancels a carried
 // input on a second Stop) was cancelled by them: it fails, not retryable, instead of running
 // again; dropped without a Stop it goes back to the queue (above). A stop with no `quiet` (a
-// pause's) marks nothing and writes nothing into the agent's history (SPEC 0.231).
+// pause's) marks nothing and writes nothing into the agent's history (SPEC 0.231), and what waits
+// is forgotten, not handed over at the turn's end, since the end of the process follows (SPEC
+// §17.3): the hub sends it again after the resume, behind its note.
 #[tokio::test]
 async fn input_dropped_after_a_stop_fails() {
     let env = Env::new();
@@ -5039,15 +5169,19 @@ async fn input_dropped_after_a_stop_fails() {
     let mut c = hub.accept().await;
     c.handshake().await;
     let (a, b, q) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let (n, r) = (Uuid::now_v7(), Uuid::now_v7());
     turn_of(&mut c, &env, &adapters, sid, a).await;
     let fb = c.frame("session.input", input(sid, b, "B")).await;
     adapters
         .wait_for("B into the turn", has_call(inject_call(sid, b)))
         .await;
-    // A run of a schedule does not join the turn: it waits in the queue, and a plain stop leaves
-    // it there.
+    // A run of a schedule does not join the turn: it waits in the queue.
     c.frame("session.input", scheduled_input(sid, q, "Check the build"))
         .await;
+    // So does an input the hub sent quiet, which is for the history and not for a turn.
+    let mut quiet = input(sid, r, "R");
+    quiet["quiet"] = json!(true);
+    c.frame("session.input", quiet).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let fs = c.frame("session.stop", json!({"session_id": sid})).await;
     assert_eq!(ack_of(&mut c, &fs).await["id"], fs.as_str());
@@ -5059,7 +5193,27 @@ async fn input_dropped_after_a_stop_fails() {
         }
     };
     assert_eq!(err["payload"]["retryable"], false, "{err}");
-    // The run runs as the next turn, in the order it waited; nothing is written quiet.
+    adapters
+        .wait_for("R quiet", has_call(quiet_call(sid, r)))
+        .await;
+    adapters.quiet_taken(sid, vec![r]).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !adapters.calls().contains(&input_call(sid, q)),
+        "handed over after a pause's stop: {:?}",
+        adapters.calls()
+    );
+    // Resumed before the process was ended: the note runs first, then the run, each once; nothing
+    // but R is written quiet.
+    c.frame("session.input", input(sid, n, "You are resumed"))
+        .await;
+    c.frame("session.input", scheduled_input(sid, q, "Check the build"))
+        .await;
+    adapters
+        .wait_for("the note as a turn", has_call(input_call(sid, n)))
+        .await;
+    adapters.accept_input(sid, n).await;
+    adapters.end_turn(sid).await;
     adapters
         .wait_for("the run as a turn", has_call(input_call(sid, q)))
         .await;
@@ -5067,16 +5221,24 @@ async fn input_dropped_after_a_stop_fails() {
     assert!(!calls.contains(&input_call(sid, b)), "{calls:?}");
     assert!(calls.contains(&FakeCall::Stop(sid)), "{calls:?}");
     assert!(
-        !calls
-            .iter()
-            .any(|c| matches!(c, FakeCall::InputQuiet { .. } | FakeCall::StopQuiet(_))),
+        !calls.iter().any(
+            |c| matches!(c, FakeCall::InputQuiet { .. } | FakeCall::StopQuiet(_))
+                && *c != quiet_call(sid, r)
+        ),
         "{calls:?}"
     );
-    assert_eq!(
-        calls.iter().filter(|c| **c == inject_call(sid, b)).count(),
-        1,
-        "{calls:?}"
-    );
+    for once in [
+        inject_call(sid, b),
+        quiet_call(sid, r),
+        input_call(sid, n),
+        input_call(sid, q),
+    ] {
+        assert_eq!(
+            calls.iter().filter(|c| **c == once).count(),
+            1,
+            "{once:?} in {calls:?}"
+        );
+    }
     w.stop().await;
 }
 
@@ -5591,6 +5753,51 @@ async fn quiet_lines_are_written_at_once_in_a_turn_the_runtime_runs_by_itself() 
         1,
         "{calls:?}"
     );
+    w.stop().await;
+}
+
+// SPEC §17.2: while quiet lines wait for the runtime to take them nothing is handed over, so Send
+// now of a message held for after the turn is refused then; the message stays held and runs as the
+// next turn.
+#[tokio::test]
+async fn send_now_of_a_message_for_after_the_turn_waits_for_the_quiet_lines() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    adapters.set_injectable(true);
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let (a, b, d) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    turn_of(&mut c, &env, &adapters, sid, a).await;
+    c.frame("session.input", input(sid, b, "B")).await;
+    adapters
+        .wait_for("B into the turn", has_call(inject_call(sid, b)))
+        .await;
+    let fs = c
+        .frame("session.stop", json!({"session_id": sid, "quiet": true}))
+        .await;
+    assert_eq!(ack_of(&mut c, &fs).await["id"], fs.as_str());
+    adapters.set_own_turn(true);
+    adapters.end_turn_carrying(sid, vec![], vec![b]).await;
+    adapters
+        .wait_for("B quiet", has_call(quiet_call(sid, b)))
+        .await;
+
+    c.frame("session.input", after_turn_input(sid, d, "next"))
+        .await;
+    c.frame("session.input_now", input_ref("n-1", sid, d)).await;
+    assert_eq!(c.expect("error").await["payload"]["code"], "not_now");
+    // Taken while the own turn still runs: D is held again, not handed over.
+    adapters.quiet_taken(sid, vec![b]).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!adapters.calls().contains(&input_call(sid, d)));
+    adapters.set_own_turn(false);
+    adapters.end_turn(sid).await;
+    adapters
+        .wait_for("D as a turn", has_call(input_call(sid, d)))
+        .await;
     w.stop().await;
 }
 

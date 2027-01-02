@@ -140,6 +140,9 @@ impl Worker {
             // The worker has `hqc_trigger_memory` and the `trigger_id` of an input (SPEC 0.354);
             // the hub arms no session of an older one.
             o.insert("triggers".into(), true.into());
+            // The worker holds an input with `after_turn` until the running turn ends; the hub
+            // refuses such a message for an older one, which would write it into the turn.
+            o.insert("after_turn".into(), true.into());
         }
         // Workspaces are hub objects (SPEC §3); only `allowed_roots` bounds them here.
         Hello {

@@ -1316,6 +1316,34 @@ async fn a_message_after_stop_joining_an_older_turn_is_posted() {
     hub.finish().await;
 }
 
+/// A room's message goes to its agents as posts: `after_turn` is dropped, also where the worker
+/// does not hold such a message (SPEC §6).
+#[tokio::test]
+async fn a_room_ignores_after_turn() {
+    let hub = TestHub::start().await;
+    let (_, t) = hub.enroll("one").await;
+    let (mut w, _) = FakeWorker::online(&hub, &t, WS_PATH).await;
+    let (room, _) = room(
+        &hub,
+        json!({"mode": "conversation", "agents": [{"model": "opus"}, {"model": "sonnet"}]}),
+    )
+    .await;
+    let (s, r) = hub
+        .post(
+            &format!("/api/sessions/{}/input", id(&room)),
+            json!({"text": "Which store?", "after_turn": true}),
+        )
+        .await;
+    assert_eq!(s, 201, "{r}");
+    assert!(r["event"]["payload"].get("after_turn").is_none(), "{r}");
+    let (_, inputs) = starts_and_inputs(&mut w, 1).await;
+    assert!(
+        inputs[0]["payload"].get("after_turn").is_none(),
+        "{inputs:?}"
+    );
+    hub.finish().await;
+}
+
 /// SPEC §7.1.1, §17.2: the speaker's input from the room joins a turn on the owner's message in
 /// the agent's own session: the turn's answer is a post and its end wakes the next agent.
 #[tokio::test]

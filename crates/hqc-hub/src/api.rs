@@ -2745,7 +2745,9 @@ pub(crate) fn driven_from_hqc(s: &SessionRow) -> ApiResult<()> {
 /// `POST /api/sessions/{id}/input`: stored as `user.message` with `delivery: pending`
 /// and delivered when the worker is there (SPEC §5.2); in a room without `delivery`, each of
 /// its agents getting it (SPEC §7.1.1). A repeated `client_op_id` returns the event stored the
-/// first time, with 200 instead of 201.
+/// first time, with 200 instead of 201. `after_turn` is stored for the worker to hold the
+/// message until the running turn ends: `409 no_after_turn` where the session's worker does not
+/// hold one, `400` with a reaction; a room ignores it, its agents getting the message as posts.
 pub async fn input(
     State(app): State<AppState>,
     user: CurrentUser,
@@ -2767,10 +2769,16 @@ pub async fn input(
             "client_op_id is longer than {MAX_CLIENT_OP_ID} bytes"
         )));
     }
+    if b.after_turn && b.reaction.is_some() {
+        return Err(ApiError::BadRequest(
+            "a reaction does not wait for after the turn".into(),
+        ));
+    }
     let reaction = match &b.reaction {
         Some(r) => Some(check_reaction(&app, id, &user, r).await?),
         None => None,
     };
+    let after_turn = b.after_turn && s.room_mode.is_none();
     // A room's message is stored and handed to its agents under the room's lock (SPEC §7.1.1).
     let _room = match s.room_mode {
         Some(_) => Some(crate::rooms::lock(&app, id).await),
@@ -2784,6 +2792,21 @@ pub async fn input(
                 crate::rooms::owner_message(&app, &s, &r).await?;
             }
             return Ok(reply(StatusCode::OK, &r));
+        }
+    }
+    // An older worker would write such a message into the running turn.
+    if after_turn {
+        let holds = match s.worker_id {
+            Some(w) => db::worker(&app.db, w)
+                .await?
+                .is_some_and(|w| w.capabilities["after_turn"] == true),
+            None => false,
+        };
+        if !holds {
+            return Err(ApiError::Conflict(
+                "no_after_turn",
+                "this machine's worker cannot hold a message for after the turn: update it".into(),
+            ));
         }
     }
     // Only the user's own artifacts; the session's worker may then download them (SPEC §12).
@@ -2803,6 +2826,9 @@ pub async fn input(
     let mut payload = json!({"text": b.text, "artifact_ids": b.artifact_ids, "human": true});
     if let Some(r) = &reaction {
         payload["reaction"] = json!(r);
+    }
+    if after_turn {
+        payload["after_turn"] = json!(true);
     }
     let stored = events::store_hub_event(
         &app,
@@ -3254,7 +3280,8 @@ pub async fn stop(
 /// approvals and questions cancelled too only when the worker is not connected (a connected
 /// worker keeps those of background subagents open, SPEC §10.1); `true` when the frame went out.
 /// `quiet` (the owner's own Stop, since 0.231) asks the worker to write what waited into the
-/// agent's history without a turn; a pause's stop does not.
+/// agent's history without a turn; at any other (a pause, a move to another worker) the worker
+/// forgets what waits, and every `pending` input goes again once the session may get input.
 pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) -> ApiResult<bool> {
     // A turn cut for a mode switch that this Stop overtakes gets no note: the agent stays
     // stopped.
@@ -3273,6 +3300,15 @@ pub(crate) async fn stop_session(app: &AppState, s: &SessionRow, quiet: bool) ->
             quiet,
         },
     );
+    if !quiet {
+        // After the frame: an input that went out just before it is forgotten too. One the worker
+        // still has (written into the turn, or sent after the frame) it knows by its `event_id`.
+        if let Some(conn) = s.worker_id.and_then(|w| app.workers.get(w)) {
+            if let Some(sc) = conn.st.lock().await.sessions.get_mut(&s.id) {
+                sc.inflight.clear();
+            }
+        }
+    }
     if !sent {
         for p in &runtime_requests {
             requests::cancel(app, p, CancelReason::Stopped).await?;

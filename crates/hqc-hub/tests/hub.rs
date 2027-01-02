@@ -2589,8 +2589,8 @@ async fn pause_during_a_turn_stops_the_turn_then_the_agent() {
 }
 
 /// Resumed before the turn the pause stopped has ended (SPEC §17.3): the process still runs, so
-/// no `session.start`; the note goes to it, then the input held meanwhile, and the turn's end
-/// stops nothing.
+/// no `session.start`; the note goes to it, then what the worker held at the pause and forgot with
+/// its stop, then the input typed during the pause, and the turn's end stops nothing.
 #[tokio::test]
 async fn resume_before_the_stopped_turn_ended_sends_the_note_first() {
     let hub = TestHub::start().await;
@@ -2611,6 +2611,16 @@ async fn resume_before_the_stopped_turn_ended_sends_the_note_first() {
     .await;
     hub.wait_session(&sid, "running", |v| v["state"] == "running")
         .await;
+    let (s, r) = hub
+        .post(
+            &format!("/api/sessions/{sid}/input"),
+            json!({"text": "then this"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{r}");
+    let waits = r["event"]["event_id"].clone();
+    let si = w.expect("session.input").await;
+    assert_eq!(si["payload"]["event_id"], waits);
 
     let (s, r) = hub
         .post(&format!("/api/sessions/{sid}/pause"), json!({}))
@@ -2639,8 +2649,10 @@ async fn resume_before_the_stopped_turn_ended_sends_the_note_first() {
             && text.contains(" passed. If the pause cut a step of your work"),
         "{note}"
     );
-    let si = w.expect("session.input").await;
-    assert_eq!(si["payload"]["event_id"], held);
+    for id in [waits, held] {
+        let si = w.expect("session.input").await;
+        assert_eq!(si["payload"]["event_id"], id);
+    }
     w.event(agent_event(&sid, "status", json!({"state": "idle"})))
         .await;
     w.expect_silence(Duration::from_millis(300)).await;

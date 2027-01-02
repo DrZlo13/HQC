@@ -124,8 +124,6 @@ First:
 - TodoWrite in its opened line as a list with check marks.
 - In the mirror, the interactive CLI's service lines from the transcript: "while you were away",
   "saved to memory", "background agents stopped".
-- A message queued for after the turn (⌘Enter): the hub holds it until the turn ends, and it can
-  be removed or edited until it is delivered.
 - "Compact now" after a long idle time: a bar above the composer after 70 min idle with the
   context at 75 % of the window or more; needs the context fill after the last answer.
 

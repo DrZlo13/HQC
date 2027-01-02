@@ -433,13 +433,17 @@ export function KeyTabs({ mode, vault }: { mode: KeyMode; vault: boolean }) {
   );
 }
 
+/** What Enter in a control of the key mode does: gives and sends. `afterTurn`: Ctrl+Enter or
+ *  ⌘Enter, as in the composer's field. */
+type OnEnter = (afterTurn: boolean) => void;
+
 /** Enter without Shift in a control of the key mode gives; Shift+Enter is not a newline here
  *  either. */
-function enterKey(onEnter: () => void) {
+function enterKey(onEnter: OnEnter) {
   return (e: KeyboardEvent) => {
     if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
-    if (!e.shiftKey) onEnter();
+    if (!e.shiftKey) onEnter(e.ctrlKey || e.metaKey);
   };
 }
 
@@ -480,7 +484,7 @@ function Popup({ host, anchor, children }: { host: HTMLElement | null; anchor: R
 }
 
 /** What the tab asks for, to stand right after the draft's text. `onEnter` gives and sends. */
-export function KeyControl({ mode, onEnter }: { mode: KeyMode; onEnter: () => void }) {
+export function KeyControl({ mode, onEnter }: { mode: KeyMode; onEnter: OnEnter }) {
   const control = useRef<HTMLSpanElement>(null);
   const wasBusy = useRef(false);
   useEffect(() => {
@@ -505,7 +509,7 @@ export function KeyControl({ mode, onEnter }: { mode: KeyMode; onEnter: () => vo
   );
 }
 
-function PasswordField({ mode, onEnter }: { mode: KeyMode; onEnter: () => void }) {
+function PasswordField({ mode, onEnter }: { mode: KeyMode; onEnter: OnEnter }) {
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => field.current?.focus(), []);
   return (
@@ -529,7 +533,7 @@ function PasswordField({ mode, onEnter }: { mode: KeyMode; onEnter: () => void }
 
 /** The Vaultwarden entries, searched in a list that opens above the field; the one picked
  *  stands as a chip. */
-function VaultPick({ mode, onEnter }: { mode: KeyMode; onEnter: () => void }) {
+function VaultPick({ mode, onEnter }: { mode: KeyMode; onEnter: OnEnter }) {
   const [query, setQuery] = useState('');
   const [listed, setListed] = useState(true);
   const [at, setAt] = useState(0);
@@ -645,7 +649,7 @@ function VaultPick({ mode, onEnter }: { mode: KeyMode; onEnter: () => void }) {
 
 /** An ssh key from a file, or from the Mac's `~/.ssh` in HQC.app; the key's passphrase when it
  *  has one, and whether the workspace keeps it. */
-function SshPick({ mode, onEnter }: { mode: KeyMode; onEnter: () => void }) {
+function SshPick({ mode, onEnter }: { mode: KeyMode; onEnter: OnEnter }) {
   const [menu, setMenu] = useState(false);
   // The Mac's keys: undefined before the menu is first opened; null outside the app.
   const [onMac, setOnMac] = useState<AppSshKey[] | null | undefined>(undefined);

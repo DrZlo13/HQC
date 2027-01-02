@@ -29,17 +29,20 @@
 //!   ([`AdapterEvent::QuietTaken`]), also when it is resent. A quiet line the runtime drops
 //!   ([`AdapterEvent::QuietCancelled`]) is written again. A normal input waits for their acks (the
 //!   CLI takes a "next" line before a "later" one), as do the idle unload and a move. A pause's
-//!   stop (no `quiet`), a Stop with no turn running and a `session.kill` mark and write nothing.
+//!   stop (no `quiet`), a Stop with no turn running and a `session.kill` mark and write nothing;
+//!   a pause's stop of a turn forgets what waits for a turn, and a `session.kill` the whole queue:
+//!   the hub sends it again.
 //! - An input the hub sends `quiet` (an owner's reaction without a turn, SPEC 0.303) is written into the
 //!   agent's history the same way and acked `quiet`: at once when no turn runs, after the end of
 //!   a turn of ours or of one the runtime runs by itself; the inputs after it still join such a
 //!   turn.
 //! - While a turn runs, the first waiting input that may join goes into it when the runtime
 //!   can take it ([`Adapter::can_inject`]) and the turn's own input is no `hqc_ask`: a
-//!   person's input (no `peer`, no `schedule_id` or `trigger_id`) that is no slash command, or a
-//!   `send` or `hqc_ask` of another session; it passes the waiting inputs before it that
-//!   are no person's and cannot join, and the quiet ones, which go into the history after the
-//!   turn ([`Session::inject_next`]), as the VS Code tab takes what the user types meanwhile.
+//!   person's input (no `peer`, no `schedule_id` or `trigger_id`, not `after_turn`) that is no
+//!   slash command, or a `send` or `hqc_ask` of another session; it passes the waiting inputs
+//!   before it that are no person's and cannot join, and the quiet ones, which go into the history
+//!   after the turn ([`Session::inject_next`]), as the VS Code tab takes what the user types
+//!   meanwhile.
 //!   Its acceptance is `ack {event_id, joined: true}`, also when it is resent; so is that of
 //!   an input given as a turn of its own while the runtime ran one it started by itself
 //!   ([`Adapter::runs_own_turn`]) and taken into that one, if it is no run of the hub's
@@ -52,6 +55,10 @@
 //!   worker sends `status running` before that ack, which opens the turn on the hub, as the
 //!   engine sends none for a turn of carried inputs), one the runtime will not take
 //!   goes back to the head of the queue, as does every one not taken when the process exits.
+//! - An input the owner sent for after the turn ([`SessionInput::after_turn`]) waits in the queue
+//!   like a run of a schedule: it joins no running turn, and while the runtime runs a turn of its
+//!   own it is not handed over either. The inputs after it still join. Send now lets it into the
+//!   turn that runs.
 //! - A runtime that cannot take input into a turn it runs by itself
 //!   ([`Adapter::own_turn_takes_input`] false: ACP without `steer`) gets the next input only
 //!   after that turn's end ([`AdapterEvent::OwnTurnEnded`], which also lets a waiting move go);
@@ -2030,6 +2037,13 @@ impl Session {
                         for q in std::mem::take(&mut self.queue) {
                             self.mark_quiet(q);
                         }
+                    } else if turn {
+                        // The hub ends the process once the turn has ended (a pause, a move to
+                        // another worker). An input handed over at that end would stand in the
+                        // agent's history and, still `pending` in the hub, come again: it is the
+                        // hub's to send after the resume. A quiet one (an owner's Stop marked it,
+                        // or the hub sent it so) is no input of a turn and stays.
+                        self.queue.retain(|q| q.quiet);
                     }
                 }
                 self.link.reply(&id, ack(None));
@@ -2947,8 +2961,12 @@ impl Session {
                 return;
             }
             // What is quiet and still queued now waits for the end of the turn of the runtime's
-            // own: the first input that is not quiet goes.
-            let next = |q: &Queued| !q.quiet && !self.waits_for_move(q);
+            // own, and so does what the owner sent for after the turn, which written now would go
+            // into that turn: the first other input goes.
+            let own_turn = self.adapter.runs_own_turn();
+            let next = |q: &Queued| {
+                !q.quiet && !self.waits_for_move(q) && !(own_turn && q.input.after_turn)
+            };
             let Some(at) = self.queue.iter().position(next) else {
                 return;
             };
@@ -3079,7 +3097,8 @@ impl Session {
     /// another session (`peer.mode` `send` or `ask`, no `schedule_id`); an `hqc_ask` that joins is
     /// answered by the agent's first `hqc_send` to its sender (SPEC 0.302, [`peer::header`]).
     /// It goes past the waiting inputs in front of it that are no person's and cannot join (a
-    /// run of a schedule, a trigger's message), which keep their places for after the turn; a
+    /// run of a schedule, a trigger's message) and past those the owner sent for after the turn
+    /// ([`SessionInput::after_turn`]), which all keep their places for after the turn; a
     /// person's input that cannot join (a slash command) stops the search, so a person's own inputs keep their order. A quiet one (the
     /// owner's reaction without a turn, SPEC §5.3, or one a Stop marked) is passed: it goes into the history after
     /// the turn, and the inputs behind it still join; so is one that waits for a move
@@ -3102,7 +3121,7 @@ impl Session {
             let input = &q.input;
             // Quiet (a Stop marked it, or an owner's reaction without a turn): goes into the history, not into a
             // turn.
-            if q.quiet || input.is_hub_run() || self.waits_for_move(q) {
+            if q.quiet || input.is_hub_run() || input.after_turn || self.waits_for_move(q) {
                 continue;
             }
             match &input.peer {
@@ -3231,6 +3250,11 @@ impl Session {
     /// command takes no other line, and it runs as the turn after the compaction). An
     /// input the runtime holds back is taken out of its queue first ([`Session::withdraw`]) and
     /// written again as it was, with a new `uuid` of the runtime's.
+    ///
+    /// An input held for after the turn ([`SessionInput::after_turn`]) while only a turn of the
+    /// runtime's own runs is handed over by [`Session::pump`] as any other input is then, without
+    /// priority now: `Some(true)`, and that turn takes it at its next step. One `pump` cannot
+    /// hand over now stays held: `None`.
     async fn input_now(&mut self, event_id: Uuid) -> anyhow::Result<Option<bool>> {
         // Never the hub's request to an approver (it has `peer` too): that goes as a turn of a
         // decider's process ([`Session::approval_held`]).
@@ -3255,6 +3279,22 @@ impl Session {
             })
             && self.adapter.can_inject_now();
         if let Some(i) = self.queue.iter().position(|q| q.input.event_id == event_id) {
+            if self.queue[i].input.after_turn && self.turn.is_none() && self.adapter.runs_own_turn()
+            {
+                if self.queue[i].quiet || !may(&self.queue[i].input) {
+                    return Ok(None);
+                }
+                self.queue[i].input.after_turn = false;
+                self.pump().await;
+                if let Some(q) = self.queue.iter_mut().find(|q| q.input.event_id == event_id) {
+                    q.input.after_turn = true;
+                    return Ok(None);
+                }
+                // Neither queued nor handed over: its attachments or the write failed, and the
+                // hub has the error.
+                let handed = self.turn.as_ref().map(|t| t.input.event_id) == Some(event_id);
+                return Ok(Some(handed));
+            }
             if !turn_takes || self.queue[i].quiet || !may(&self.queue[i].input) {
                 return Ok(None);
             }

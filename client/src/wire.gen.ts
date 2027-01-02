@@ -475,6 +475,7 @@ export type Event = {
     joined_after?: number | null,
     human?: boolean,
     reaction?: Reaction | null,
+    after_turn?: boolean,
   },
 } | {
   "type": "agent.delta",
@@ -753,6 +754,7 @@ export type EventKind = {
     joined_after?: number | null,
     human?: boolean,
     reaction?: Reaction | null,
+    after_turn?: boolean,
   },
 } | {
   "type": "agent.delta",
@@ -1356,6 +1358,7 @@ export type InputRequest = {
   artifact_ids: Array<string>,
   client_op_id?: string | null,
   reaction?: Reaction | null,
+  after_turn?: boolean,
 };
 
 export type InputResponse = {
@@ -2175,6 +2178,7 @@ export type SessionInput = {
   quiet?: boolean,
   moved?: boolean,
   answers_question?: boolean,
+  after_turn?: boolean,
 };
 
 export type SessionList = {

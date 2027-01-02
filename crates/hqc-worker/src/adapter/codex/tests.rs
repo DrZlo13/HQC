@@ -343,6 +343,7 @@ fn input(text: &str) -> SessionInput {
         quiet: false,
         moved: false,
         answers_question: false,
+        after_turn: false,
     }
 }
 

@@ -1807,6 +1807,8 @@ export class AppState {
   /** The workers that give a session the user's Chrome (`browser`, SPEC 0.148), by id. */
   browserWorkers = new Set<string>();
 
+  /** The workers that hold a message for after the turn (`capabilities.after_turn`), by id. */
+  afterTurnWorkers = new Set<string>();
   /** The ACP agents each worker named at its start (SPEC §8.2), by worker id. */
   acpAgents = new Map<string, AcpAgentInfo[]>();
   /** Codex as each worker named it at its start (SPEC §8.6), by worker id. */
@@ -1817,6 +1819,7 @@ export class AppState {
     this.secretWorkers = new Set(ws.filter((w) => w.session_secrets).map((w) => w.id));
     this.vaultWorkers = new Set(ws.filter((w) => w.capabilities?.vault_list).map((w) => w.id));
     this.browserWorkers = new Set(ws.filter((w) => w.browser).map((w) => w.id));
+    this.afterTurnWorkers = new Set(ws.filter((w) => w.capabilities?.after_turn).map((w) => w.id));
     // An agent's menus (SPEC 0.281) as far as they read.
     this.acpAgents = new Map(
       ws.map((w) => [
@@ -1841,6 +1844,11 @@ export class AppState {
   /** Whether worker `workerId` gives a session the user's Chrome. */
   givesBrowser(workerId: string | undefined): boolean {
     return !!workerId && this.browserWorkers.has(workerId);
+  }
+
+  /** Whether worker `workerId` holds a message for after the turn. */
+  holdsAfterTurn(workerId: string | undefined): boolean {
+    return !!workerId && this.afterTurnWorkers.has(workerId);
   }
 
   /** The browser of the session on or off (SPEC 0.148): a running agent restarts. */

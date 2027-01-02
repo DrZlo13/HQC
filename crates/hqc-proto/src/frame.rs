@@ -734,6 +734,8 @@ pub enum HubFrame {
     /// worker, and those the runtime dropped from the turn) is written into the agent's history
     /// without a turn and acked `quiet` ([`Ack::quiet`]); a slash command among them fails with
     /// "cancelled by Stop". Without it, and with `quiet` but no turn running, nothing is marked.
+    /// Without it (a pause, a move to another worker) the worker forgets the inputs it holds for
+    /// after the turn: they are `pending` in the hub, which sends them again.
     /// A worker older than 0.231 ignores the field and stops as before.
     /// Since SPEC 0.311: the owner changed the agent reactions or turned them on or off; the
     /// session's hqc MCP server lists `hqc_react` anew (`notifications/tools/list_changed`).
@@ -2682,6 +2684,11 @@ pub struct SessionInput {
     /// also with buffered `send` messages in front.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answers_question: bool,
+    /// The owner asked for this message after the turn that runs: the worker holds it like a
+    /// schedule's run and gives it a turn of its own, instead of writing it into the running
+    /// turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_turn: bool,
 }
 
 impl SessionInput {

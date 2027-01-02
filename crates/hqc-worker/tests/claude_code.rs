@@ -738,6 +738,10 @@ async fn secrets_and_keys_reach_the_running_agent() {
         hello["payload"]["capabilities"]["vault_list"], true,
         "{hello}"
     );
+    assert_eq!(
+        hello["payload"]["capabilities"]["after_turn"], true,
+        "{hello}"
+    );
 
     let sid = Uuid::now_v7();
     c.frame("session.start", env.start_payload(sid)).await;

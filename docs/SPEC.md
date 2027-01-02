@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.408, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.409, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -3417,7 +3417,9 @@ the rest is marked "later"):
 Client layout (since 0.51, T49, `docs/design/redesign-2026-11-01`; since 0.114 the new screen):
 a window 1080 px wide or more has the project bar, the session column and the main column; from
 900 to 1079 px the bar and the main column, the session column sliding out over the chat
-(below); below 900 px the phone layout, one screen at a time (below). The look (§3 User `look`,
+(below); below 900 px the phone layout, one screen at a time (below). Styles of a hover are a
+mouse's only (`hover: hover`): on a touch screen a row or a button is lit while a finger is on it
+and not after. The look (§3 User `look`,
 Settings → Appearance → "Look": Compact or Spacious, applied once the hub has stored it) sets how dense all
 of it is, as classes on the document root: Spacious — the feed and the input at
 most 780 px wide, the user's messages as bubbles on the right, Inter, a 72 px bar with a tile per project,
@@ -3771,8 +3773,9 @@ agent included. Since 0.292 on a computer a copy button after the pencil, shown 
 (after the title of an archived session, which has no pencil), copies the session's address
 `<project-slug>/<session-slug>` (§7), not its title: the address is what names the session to
 another session's agent; its tooltip is "Copy the address <address>". On a phone the button
-stands right after the title, always shown, and a tap on it copies without renaming. Not for the
-worker's service session, whose address no hub tool takes.
+stands right after the title, always shown, and a tap on it copies without renaming. On a touch
+screen as wide as a computer's (a tablet), where nothing is hovered, the pencil and the copy
+button are always shown. Not for the worker's service session, whose address no hub tool takes.
 While the agent works (`running`, `waiting`, `queued`, and since 0.212 an `idle`
 session whose subagents or background tasks still work after its turn, which the header shows
 as Running, and since 0.374 as Idle when all of it has its long-run notes off
@@ -12222,6 +12225,14 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.408 → 0.409 (a touch screen lights only what a finger is on)
+Owner's report, a recording of an iPhone: a row of the project and session lists nobody had touched
+stayed lit, at the same height in every list. It was `:hover`: iOS keeps the point of the last tap
+it made into mouse events and hovers what is rendered under it, and a tap the page presses itself
+moves no such point. §6: styles of a hover are a mouse's only; on a touch screen a row or a button
+is lit while a finger is on it. The title's pencil and copy button are always shown on a tablet.
+Client, and the card kit's button in the hub; no migration.
+
 ### 0.407 → 0.408 (a long pasted text becomes a file)
 Backlog, "Paste long text as an attachment": a log pasted into the composer filled it and the feed.
 §12: a pasted text of 4000 characters or 50 lines and more is attached as `pasted-text.txt`, which

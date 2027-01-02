@@ -35,7 +35,7 @@ dl.hqc-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr)
 .hqc-log:empty::before { content: "\2014"; color: var(--hqc-muted); }
 .hqc-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .hqc-btn { height: 30px; padding: 0 12px; border: 1px solid var(--hqc-border); border-radius: 8px; background: var(--hqc-bg); color: var(--hqc-text); font: 500 13px var(--hqc-sans); cursor: pointer; touch-action: manipulation; }
-.hqc-btn:hover { border-color: var(--hqc-accent-line); }
+@media (hover: hover) { .hqc-btn:hover { border-color: var(--hqc-accent-line); } }
 .hqc-btn-primary { background: var(--hqc-accent); border-color: var(--hqc-accent); color: var(--hqc-accent-ink); font-weight: 600; }
 .hqc-btn-danger { color: var(--hqc-danger); }
 .hqc-btn:disabled { opacity: 0.45; cursor: default; }

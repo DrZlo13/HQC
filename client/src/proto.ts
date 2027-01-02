@@ -1718,7 +1718,10 @@ const FRAME_PARSERS: Record<string, (p: Obj) => void> = {
     str(p, 'id');
   },
   'card.stop': (p) => void str(p, 'card_id'),
-  'session.kill': (p) => void str(p, 'session_id'),
+  'session.kill': (p) => {
+    str(p, 'session_id');
+    optBool(p, 'forget');
+  },
   'session.permission_mode': (p) => {
     str(p, 'session_id');
     strictEnum(p, 'permission_mode', PERMISSION_MODES);
@@ -1810,8 +1813,33 @@ export function parseFrame(json: unknown): Frame {
 export type ClientFrame =
   | { type: 'subscribe'; session_id: Uuid; after_seq?: number }
   | { type: 'unsubscribe'; session_id: Uuid }
+  | PrepareSession
+  | { type: 'unprepare_session' }
   | { type: 'subscribe_summary' }
   | { type: 'ping' };
+
+/** The New session window is open with these choices: the hub starts their agent ahead. */
+export type PrepareSession = { type: 'prepare_session'; project_id: Uuid; session: CreateSessionRequest };
+
+/** The body of `POST /api/projects/{id}/sessions` (SPEC §6), absent fields the defaults. */
+export interface CreateSessionRequest {
+  title?: string;
+  workspace_id?: Uuid;
+  worker_id?: Uuid;
+  /** Relative to the workspace. */
+  cwd?: string;
+  model?: string;
+  auto_approve?: boolean;
+  permission_mode?: PermissionMode;
+  provider_id?: Uuid;
+  isolation?: 'worktree';
+  branch?: string;
+  base?: string;
+  existing_branch?: boolean;
+  runtime?: 'claude_code' | 'acp' | 'codex';
+  acp_agent?: string;
+  approver?: string;
+}
 
 /** A live Claude Code process outside hqc holding the session's transcript open
  *  (SPEC §9.3): `entrypoint` is `claude-vscode` for the VS Code extension, `cli`, `sdk-cli`

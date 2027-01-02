@@ -125,7 +125,9 @@ use std::time::Duration;
 
 use std::path::{Path, PathBuf};
 
-use hqc_proto::event::{ArtifactKind, EventKind, LiveKind, PeerMode, WorkflowAgentState};
+use hqc_proto::event::{
+    ArtifactKind, EventKind, LiveKind, PeerMode, WorkflowAgentState, WAITING_FOR_SLOT,
+};
 use hqc_proto::frame::{
     error_code, is_slash_command, Ack, ClaudeAuthResult, ClaudeLoginDoneResult, ClaudeLoginResult,
     Envelope, HeldBy, HubFrame, InputNowResult, InputWithdrawnResult, LockedBy, LongRuns,
@@ -432,6 +434,8 @@ enum Cmd {
     },
     Kill {
         id: String,
+        /// `session.kill.forget`: the session reports its state no more.
+        forget: bool,
     },
     /// The mode the session runs in from now on, already decided by the config (T38),
     /// whether its requests go to an approver session (SPEC 0.300) and whether it is one
@@ -857,13 +861,24 @@ impl Supervisor {
                     },
                 )
             }
-            HubFrame::SessionKill { session_id } => {
+            HubFrame::SessionKill { session_id, forget } => {
+                if forget {
+                    self.link.mcp().unregister_hub_session(session_id);
+                }
                 if !self.sessions.contains_key(&session_id) {
                     // Nothing runs, nothing to kill.
                     self.link.reply(&id, ack(None));
                     return;
                 }
-                (session_id, Cmd::Kill { id })
+                if forget {
+                    // The hub deleted the session: with its handle dropped the task ends after
+                    // the kill.
+                    if let Some(h) = self.sessions.remove(&session_id) {
+                        let _ = h.tx.send(Cmd::Kill { id, forget });
+                    }
+                    return;
+                }
+                (session_id, Cmd::Kill { id, forget })
             }
             HubFrame::SessionPermissionMode {
                 session_id,
@@ -1458,6 +1473,7 @@ impl Supervisor {
             max_sessions: self.cfg.max_sessions,
             slot: None,
             waiting_slot: false,
+            forgotten: false,
             state: ProcessState::Stopped,
             runtime_session_id: None,
             title: None,
@@ -1521,7 +1537,7 @@ fn id_of(c: &Cmd) -> String {
         | Cmd::SubagentHistory { id, .. }
         | Cmd::Withdraw { id, .. }
         | Cmd::InputNow { id, .. }
-        | Cmd::Kill { id }
+        | Cmd::Kill { id, .. }
         | Cmd::PermissionMode { id, .. }
         | Cmd::Model { id, .. }
         | Cmd::AgentConfig { id, .. }
@@ -1724,6 +1740,8 @@ struct Session {
     /// The agent waits for a slot (#41): `max_sessions` agents run, so it starts when one of
     /// them stops, its inputs held until then; nothing is stopped to make room.
     waiting_slot: bool,
+    /// The hub deleted the session (`session.kill.forget`).
+    forgotten: bool,
     state: ProcessState,
     runtime_session_id: Option<String>,
     /// The runtime's title of the session, repeated in every `session.state`.
@@ -1847,7 +1865,7 @@ impl Session {
                         Some(c) => self.on_cmd(c).await,
                     }
                 }
-                // Never `None`: the link, which the session holds, keeps the sender.
+                // `None` only once the session is forgotten, and the branch is off then.
                 Some(ask) = self.script_asks.recv() => self.on_script_ask(ask),
                 () = script::card_gone(self.script_card.as_mut().map(|c| &mut c.reply)) => {
                     self.script_card_gone();
@@ -1959,12 +1977,12 @@ impl Session {
                 self.resume_requested = mode == StartMode::Resume;
                 // A takeover (SPEC §9.3): the hub decided this worker runs the session again.
                 self.released = false;
-                // A start for a side question is no start worth waiting for (SPEC 0.232): with no
-                // free slot the session is not put in line and the feed says nothing; its
-                // settings are kept for the next start, and the side question that follows is
-                // answered with an error.
+                // A start nothing waits on (a side question, SPEC 0.232; a prepared session) is not
+                // worth a line: with no free slot the session is not put in one and the feed says
+                // nothing; its settings are kept for the next start, and a side question that
+                // follows is answered with an error.
                 if no_wait && self.slot.is_none() && self.slots.available_permits() == 0 {
-                    tracing::info!(session_id = %self.id, max_sessions = self.max_sessions, "no free slot for a side question; the agent is not started");
+                    tracing::info!(session_id = %self.id, max_sessions = self.max_sessions, "no free slot for a start that does not wait; the agent is not started");
                     self.link.reply(&id, ack(None));
                     return;
                 }
@@ -2160,7 +2178,9 @@ impl Session {
                 // refuses it at once, not in the turn: the message answers the question.
                 self.pump().await;
             }
-            Cmd::Kill { id } => {
+            Cmd::Kill { id, forget } => {
+                // The hub would answer a state of a session it deleted with another kill.
+                self.forgotten = forget;
                 // Queued inputs stay `pending` in the hub and come again after `hello`.
                 self.queue.clear();
                 // Nothing running: the process may exit by itself and report what it could
@@ -4221,6 +4241,9 @@ impl Session {
     }
 
     fn send_state(&self) {
+        if self.forgotten {
+            return;
+        }
         self.link.send(WorkerFrame::SessionState {
             session_id: self.id,
             process_state: self.state,
@@ -4308,9 +4331,6 @@ pub const CLAUDE_SIGNED_OUT: &str = "claude_signed_out";
 
 /// The error of a side question whose process ended before it answered.
 pub const SIDE_PROCESS_ENDED: &str = "The agent's process ended before the answer";
-
-/// `system.code` of a session that waits for a slot (#41, SPEC §17.3).
-pub const WAITING_FOR_SLOT: &str = "waiting_for_slot";
 
 /// [`Session::ensure_running`] found no free slot: the session waits for one, which is no
 /// failed start.

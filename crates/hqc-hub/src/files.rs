@@ -201,7 +201,8 @@ pub async fn find(db: &PgPool, owner: Uuid, f: &Filter) -> Result<FilePage, Sear
     const SQL: &str = r#"WITH s AS (
              SELECT s.id, s.title, s.slug, s.archived, p.slug AS project_slug
              FROM sessions s JOIN projects p ON p.id = s.project_id
-             WHERE s.owner_id = $1 AND NOT s.system AND ($2::uuid IS NULL OR s.project_id = $2)
+             WHERE s.owner_id = $1 AND NOT s.system AND NOT s.prepared
+                 AND ($2::uuid IS NULL OR s.project_id = $2)
                  AND ($3::uuid IS NULL OR s.id = $3)
          ), f AS (
              SELECT e.session_id, e.seq, e.ts, e.type, e.author ->> 'kind' AS author_kind,

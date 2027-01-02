@@ -556,6 +556,14 @@ export function NewSessionChips({
   const agentModels = chosenAgent?.config?.find((o) => o.category === 'model');
   const agentModel = agentModels && values.model ? agentModels.values.find((v) => v.value === values.model) : undefined;
   const close = () => setOpen(null);
+  // The menus with a text field that changes a choice as it is typed. The worktree's is none of
+  // them: a draft with a worktree is not prepared at all.
+  const typing = open?.chip === 'folder' || (open?.chip === 'model' && !!open.custom);
+  useLayoutEffect(() => {
+    if (!typing) return;
+    app.setTypingOptions(true);
+    return () => app.setTypingOptions(false);
+  }, [app, typing]);
   // Enter in a menu's field closes it: the field has set its value already.
   const enterCloses = (e: KeyboardEvent) => {
     if (e.key !== 'Enter' || e.isComposing) return;

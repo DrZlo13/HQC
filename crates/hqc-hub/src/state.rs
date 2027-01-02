@@ -250,6 +250,8 @@ async fn build(
     let aggs = aggregates(&app.db, user, &ids).await?;
     Ok(rows
         .into_iter()
+        // A prepared session is in no list and no summary (SPEC §6).
+        .filter(|s| !s.prepared)
         .filter_map(|s| {
             let a = aggs.iter().find(|a| a.id == s.id)?;
             let worker_offline = s.worker_id.is_some_and(|w| !app.workers.is_online(w));

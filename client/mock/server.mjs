@@ -2180,6 +2180,9 @@ export async function startMock({ port = 0, speed = 1, log = () => {} } = {}) {
             c.summary = true;
             send({ type: 'summary', sessions: [...sessions.values()].map(summaryOf) });
             break;
+          case 'prepare_session':
+          case 'unprepare_session':
+            break;
           case 'ping':
             send({ type: 'pong' });
             break;

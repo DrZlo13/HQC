@@ -42,6 +42,7 @@ pub mod moves;
 pub mod native;
 pub mod pause;
 pub mod peers;
+pub mod prepared;
 pub mod prices;
 pub mod providers;
 pub mod publish;
@@ -380,6 +381,7 @@ async fn run(app: AppState) -> AppState {
     publish::left_on_start(&app).await;
     cards::left_on_start(&app).await;
     agent_api::left_on_start(&app).await;
+    prepared::left_on_start(&app).await;
     tokio::spawn(requests::expiry_loop(app.clone()));
     if let Some(limit) = app.config.timing.turn_watchdog {
         tokio::spawn(watchdog::turn_watchdog_loop(app.clone(), limit));

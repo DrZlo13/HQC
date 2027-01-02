@@ -276,7 +276,10 @@ impl WorkerConn {
     /// the next start's `ack`.
     pub async fn kill(&self, session_id: Uuid) {
         let mut st = self.st.lock().await;
-        self.send(HubFrame::SessionKill { session_id });
+        self.send(HubFrame::SessionKill {
+            session_id,
+            forget: false,
+        });
         if let Some(sc) = st.sessions.get_mut(&session_id) {
             sc.start = StartState::NotStarted;
             sc.inflight.clear();
@@ -961,6 +964,12 @@ async fn on_session_state(
     }
     let Some(s) = db::session(&app.db, session_id).await? else {
         conn.error(id, error_code::UNKNOWN_SESSION, "unknown session", false);
+        // A session the hub no longer has (deleted while its worker was offline, a prepared one
+        // whose window was left): its process has no owner, and the worker forgets it.
+        conn.send(HubFrame::SessionKill {
+            session_id,
+            forget: true,
+        });
         return Ok(());
     };
     if s.worker_id != Some(conn.worker_id) {

@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.416, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.417, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -511,11 +511,17 @@ worker's `deny` stops a call in every mode. `state` and
 `queue_len` (§17.1) are **not stored**; the hub computes them when serving. In the first version
 a session has exactly one agent; people's access to a session is determined by Grant only.
 
+`prepared` (since 0.417, migration `0091`; not part of the API session object): the session was
+started ahead for an open New session window (§6). While it is set the session is in no list, no
+summary and no search, its requests in no list of requests, it takes no number and sends no push;
+the create of the first message clears it and gives the session its number.
+
 Title: creating without `title` gives "Session N" (N — the session's ordinal number in the
-project, archived ones included; `slug` — `session-N`) with `title_source: default`; `title` on
-creation, `PATCH title` and an agent's `hqc_rename` (§7) set `user`. The hub applies a title from the runtime
-(`session.state.title`, §5.4; for Claude Code — `ai-title`, §8.1) and sets `runtime` only if
-`title_source` is not `user`: the runtime does not rename a session the user has renamed.
+project, archived ones included and prepared ones not; `slug` — `session-N`) with
+`title_source: default`; `title` on creation, `PATCH title` and an agent's `hqc_rename` (§7) set
+`user`. The hub applies a title from the runtime (`session.state.title`, §5.4; for Claude Code —
+`ai-title`, §8.1) and sets `runtime` only if `title_source` is not `user`: the runtime does not
+rename a session the user has renamed.
 
 Title from the worker (since 0.23, T21; since 0.25, T24 — on the worker's Claude Code
 subscription; the hub has no model providers of its own). After the first final `agent.message`
@@ -1365,10 +1371,11 @@ MCP calls (worker → hub → worker):
   their browser: the worker runs Claude Code with `--chrome` only if its `worker.toml` has
   `browser = true`, and otherwise starts the
   agent with `--no-chrome` and writes `system browser_refused` (§4, §8.1, §14); absent — off;
-  `no_wait` (since 0.232) — `true` on the start the hub sends for a side question (§17.5): with
+  `no_wait` (since 0.232) — `true` on a start nothing waits on, the one the hub sends for a side
+  question (§17.5) or (since 0.417) for a prepared session (§6): with
   no free slot (`max_sessions`) the worker acks it and does not put the session in line for one
   nor write `system waiting_for_slot`, keeps the start's settings for the agent's next start, and
-  the side question that follows is answered with an error; absent — false;
+  a side question that follows is answered with an error; absent — false;
   `mcp_servers` (since 0.235) — the names of the owner's remote MCP servers the session's project
   gets (§6 `/api/mcp/servers`), for Claude Code, an ACP agent or Codex;
   the worker takes them only in an environment with `hub_mcp = true` (§14), valid names only (`[a-z0-9_-]{1,32}`, not `hqc`, no `_` at either end
@@ -1605,7 +1612,9 @@ MCP calls (worker → hub → worker):
   `id` and the hub waits 10 s for the answer.
 - `session.steer` {session_id, text} — intervene in a turn without interrupting it, if the
   runtime supports it (Hermes: `/steer`, §8.2.1); otherwise `error`.
-- `session.kill` {session_id} — terminate the agent process.
+- `session.kill` {session_id, forget?} — terminate the agent process. `forget` (since 0.417,
+  `true` when the hub deleted the session; absent — false): the worker keeps nothing of the
+  session, its scripts' registration included, and sends no `session.state` for it from then on.
 - `card.press` {card_id, id} → `ack` (since 0.313, `hub.card.press.json`) — the owner pressed
   the button `id` of the live card `card_id` (§6): the worker writes `id` and a newline to the
   card's script on its descriptor 4 (§17.3), without waiting for the script to read it; a press
@@ -2054,6 +2063,11 @@ MCP calls (worker → hub → worker):
   `locked_by` move it only when they change what the hub keeps (`locked_by` after §9.3), a new
   `title` or holder as before; the `session.state` the worker sends again for every session
   after `hello` repeats them and keeps it, unless something changed while the worker was away.
+  A `session.state` of a session the hub does not know, or of another worker's, is answered
+  `error {unknown_session}`; since 0.417, when the hub has no such session at all, it also sends
+  `session.kill` with `forget`: a process nobody owns is ended and the worker drops the session (one
+  deleted while its worker was offline, a prepared one whose window was left or whose hub
+  restarted).
   **Holder report** — a `session.state` with a nil `session_id`, the transcript's
   `runtime_session_id` and `held_by` (`process_state: stopped`, `locked_by: none` — the hub does
   not read them): the hub looks the session up by worker and `runtime_session_id` (none — only
@@ -4194,9 +4208,35 @@ window: the message in its feed, the text and files not sent in its input, the c
 phone, since 0.264, only when the window's input held it: Send there took it away, and it stays
 away unless the user went back to the input to type on). A
 create the hub refuses keeps the window, the message back in the input with its files and the
-reason above it. Left unsent, the draft is gone; left while the session is being created, the
-session stays in the list with what was typed meanwhile as its draft, or, refused, the list says
-"Not started: <reason> — your message was not sent".
+reason above it. Since 0.417 the agent of the window's choices is started ahead, so that the
+first message does not wait for Claude Code and its MCP servers to start: once the project's
+workspaces are loaded, the client sends `prepare_session {project_id, session}` (`session`: the
+body its create would send) 300 ms after the last change of the choices, when it differs from the
+one sent last, and repeats the last one after a reconnect; for choices that are not started
+ahead (a new worktree, an approver, an ACP agent or Codex, the workspace's worker offline) and on
+leaving the window it sends `unprepare_session`, if something was prepared. Neither frame is
+sent while the first message's create is on its way (except the repeat after a reconnect), and
+neither is answered. While a menu of the window with a text field is open (the folder, a model's
+name), the client changes nothing it prepared; it follows the choices when the menu closes. The
+hub keeps at most one prepared session (§3) per user, in memory: for a `prepare_session` without
+`title`, `approver`, `isolation` or `auto_approve`, of Claude Code, whose worker is online, it
+stores the session as a create does, hidden, without "Session N", `session_created` or an input
+time, and sends its `session.start` with `no_wait`; a prepare that cannot be done is only logged.
+The same project and `session` again only make the prepared session the sending connection's;
+other ones end it and prepare anew. The create (`POST /api/projects/{id}/sessions`) of the same
+project and body takes the prepared session over instead of making one: it gets its number and
+slug, its creation time, `session_created` and the input time, and its agent is started if it does
+not run (no free slot, unloaded by `idle_timeout`); any other create leaves it be, and so does one
+after a change of what the agent was started with (the folder's path, the user's provider, MCP
+servers, skills, agents and switches): the message goes to a session of the new settings. It is
+ended (`session.kill`, the row deleted) on `unprepare_session` or the end of the connection that
+prepared it, when its start failed, when a session of its worker waits for a slot (`system
+waiting_for_slot`, §17.3), when the user deletes a workspace, a worker or a provider, and at
+the hub's start. A provider whose key is in a locked Vaultwarden has its unlock prompt raised
+when the window opens, not at the first message. Rooms prepare nothing. Left unsent, the draft is
+gone; left while the session is being created, the session stays in the list with what was typed
+meanwhile as its draft, or, refused, the list says "Not started: <reason> — your message was not
+sent".
 
 The chat (since 0.114): its header has "‹" on a phone, "Sessions" in a 900–1079 px window, then
 the title, the state pill and the meta line. A session VS Code has (`locked_vscode`) says "In VS
@@ -5267,7 +5307,8 @@ still pushes for one (§16), a room's agent by its room's summary, and leaves it
 badge; a summary whose `unread` grew
 with its `last_seq` the same (`PUT .../unread`, §6) posts nothing, as it never did.
 - client → hub: `{type: subscribe, session_id, after_seq?}`, `{type: unsubscribe,
-  session_id}`, `{type: subscribe_summary}`, `{type: ping}`;
+  session_id}`, `{type: subscribe_summary}`, `{type: ping}`, and (since 0.417, the New session
+  window above) `{type: prepare_session, project_id, session}` and `{type: unprepare_session}`;
 - hub → client: `{type: event, event}`: the event as stored (§3), `agent.delta` and (since
   0.113) `subagents.live` without `seq`; since 0.54 (T51) the hub sends the final
   `agent.message` that answered an `hqc_ask` again, the same `seq`, with `reply_delivered_at`
@@ -11791,6 +11832,11 @@ sent now until that worker is connected (§6).
   does beside any running agent. Since 0.232 an agent is not idle while
   a side question is unanswered (§17.5), nor, since 0.416, while a reconnect of an MCP server is
   (§5.3).
+- Since 0.417 an open New session window has one agent process started before its first message
+  (a prepared session, §6), at most one per user: `SessionStart` hooks of Claude Code run at the
+  process's start and the folder's MCP servers start with it, so a window left without a message
+  has run them. The process holds a slot of `max_sessions` while it runs; it is started only into
+  a free one (`no_wait`, §5.3), and a session of the worker that waits for a slot ends it.
 - Since 0.201 the worker ends a process with nothing running by closing the CLI's stdin: a CLI
   with nothing to do exits on it, with status 0, and then reports what it could not write
   (`system/session_writes_lost`, `system transcript_not_saved`, §4); SIGTERM was sent before and
@@ -12437,6 +12483,17 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.416 → 0.417 (the agent of a new session starts when its window opens)
+Owner's request: the first message of a new session should not wait for Claude Code and its MCP
+servers to start (2.8 s of the 6.5 s to the first answer on the measured machine). §6: an open
+New session window sends `prepare_session` and `unprepare_session`, the hub starts a hidden
+session of those choices, and the create of the first message takes it over; no process is kept
+ready otherwise. §3: `prepared` (migration `0091`). §5.4: `session.state` of
+a session the hub does not know is answered with `session.kill` too. §5.3: `session.kill.forget`,
+sent where the session is deleted, on which the worker drops the session. §5.3, §17.3: the
+prepared start carries `no_wait`, and a session waiting for a slot ends the prepared one. Hub,
+worker and client.
+
 ### 0.415 → 0.416 (reconnecting a failed MCP server)
 Owner's request: a button that reconnects a fallen MCP server without restarting the session, the
 agent going on where it was. §4: `mcp_servers` on `system mcp_not_connected`, the code

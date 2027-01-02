@@ -635,6 +635,47 @@ async fn input_queue_and_ack_after_adapter() {
     w.stop().await;
 }
 
+// SPEC §5.3: after a `session.kill` with `forget` the worker says nothing of the session, not
+// after a reconnect either, and starts another one as usual.
+#[tokio::test]
+async fn a_forgotten_session_is_reported_no_more() {
+    let env = Env::new();
+    let adapters = FakeAdapters::new();
+    let mut hub = FakeHub::start().await;
+    let w = start_worker(&env, &hub.url(), &adapters);
+    let sid = Uuid::now_v7();
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    start_session(&mut c, &env, sid).await;
+
+    let id = c
+        .frame("session.kill", json!({"session_id": sid, "forget": true}))
+        .await;
+    assert_eq!(c.expect("ack").await["id"], id.as_str());
+    assert!(adapters.calls().contains(&FakeCall::Close(sid)));
+    let stopped = |f: &Value| {
+        f["type"] == "session.state"
+            && f["payload"]["session_id"] == sid.to_string()
+            && f["payload"]["process_state"] != "running"
+            && f["payload"]["process_state"] != "starting"
+    };
+    assert!(!c.skipped.iter().any(stopped), "{:?}", c.skipped);
+    while let Some(f) = c.try_recv(Duration::from_millis(300)).await {
+        assert!(!stopped(&f), "{f}");
+    }
+
+    c.close().await;
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    while let Some(f) = c.try_recv(Duration::from_millis(500)).await {
+        assert_ne!(f["payload"]["session_id"], sid.to_string(), "{f}");
+    }
+    let other = Uuid::now_v7();
+    start_session(&mut c, &env, other).await;
+    assert!(adapters.calls().contains(&FakeCall::Start(other)));
+    w.stop().await;
+}
+
 // T32 (SPEC §7.1): a peer message reaches the runtime as one text: the buffered sends, the
 // header, the text; `[hqc peer` from outside is escaped everywhere, also in a user message.
 #[tokio::test]

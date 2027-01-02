@@ -817,7 +817,13 @@ pub enum HubFrame {
     CardStop { card_id: Uuid },
     /// Terminate the agent process.
     #[serde(rename = "session.kill")]
-    SessionKill { session_id: Uuid },
+    SessionKill {
+        session_id: Uuid,
+        /// The hub deleted the session: the worker keeps nothing of it (since SPEC 0.417).
+        /// Absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forget: bool,
+    },
     /// The user switched the session's permission mode (T38): a running agent switches
     /// at once, a stopped one starts in it next time. Answered with `ack`; the mode the
     /// agent runs comes back in `session.state`.
@@ -2267,10 +2273,10 @@ pub struct SessionStart {
     /// off: the CLI runs with `--no-chrome`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browser: bool,
-    /// Since SPEC 0.232: the start is for a side question, which is worth nothing later. With no
-    /// free slot (`max_sessions`) the worker does not put the session in line for one and says
-    /// nothing in the feed; the side question that follows is answered with an error. Absent
-    /// when false.
+    /// Since SPEC 0.232: nothing waits on the start, the one for a side question or (since SPEC
+    /// 0.417) for a prepared session. With no free slot (`max_sessions`) the worker does not put
+    /// the session in line for one and says nothing in the feed; a side question that follows is
+    /// answered with an error. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_wait: bool,
     /// Since SPEC 0.235: the names of the remote MCP servers the hub keeps for the session's

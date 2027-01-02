@@ -155,6 +155,7 @@ pub async fn delete(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     own(&app, user.id, id).await?;
+    crate::prepared::forget(&app, user.id).await?;
     if !db::delete_provider(&app.db, id).await? {
         return Err(ApiError::Conflict(
             "provider_in_use",

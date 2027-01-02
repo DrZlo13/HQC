@@ -13,6 +13,7 @@ import {
   type HqcEvent,
   type LiveCard,
   type OpenRequest,
+  type PrepareSession,
   type SessionSummary,
 } from './proto';
 
@@ -124,6 +125,8 @@ export class HubSocket {
   private readonly unanswered = new Map<string, number>();
   /** What waits for a `pong`, the oldest `ping` first. */
   private pings: (() => void)[] = [];
+  /** The `prepare_session` that stands, repeated after each reconnect as the subscriptions are. */
+  private prepared: PrepareSession | null = null;
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = true;
@@ -174,6 +177,20 @@ export class HubSocket {
       this.subs.delete(sessionId);
       this.send({ type: 'unsubscribe', session_id: sessionId });
     };
+  }
+
+  /** `prepare_session`, unless it is the one that stands already. */
+  prepare(frame: PrepareSession): void {
+    if (JSON.stringify(frame) === JSON.stringify(this.prepared)) return;
+    this.prepared = frame;
+    this.send(frame);
+  }
+
+  /** `unprepare_session`, if something was prepared. */
+  unprepare(): void {
+    if (!this.prepared) return;
+    this.prepared = null;
+    this.send({ type: 'unprepare_session' });
   }
 
   /** `summary` (every session, `whole`) and `session.summary` (one changed) both come as a list. */
@@ -243,6 +260,7 @@ export class HubSocket {
       this.setState('open');
       if (this.summaryListeners.size) this.send({ type: 'subscribe_summary' });
       for (const [id, sub] of this.subs) this.sendSubscribe(id, sub);
+      if (this.prepared) this.send(this.prepared);
     };
     ws.onmessage = (m) => {
       if (this.ws !== ws) return;

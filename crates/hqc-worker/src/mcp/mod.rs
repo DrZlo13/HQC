@@ -491,6 +491,13 @@ impl McpCalls {
             .insert(session_id, HubSession { start, ask });
     }
 
+    /// The hub deleted the session: what its starts gave it goes.
+    pub fn unregister_hub_session(&self, session_id: Uuid) {
+        let mut g = self.lock();
+        g.hub_sessions.remove(&session_id);
+        g.reactions.remove(&session_id);
+    }
+
     /// A `session.start` of a session already registered: the hub's latest token and servers.
     pub fn update_hub_start(&self, session_id: Uuid, start: HubStart) {
         if let Some(s) = self.lock().hub_sessions.get_mut(&session_id) {

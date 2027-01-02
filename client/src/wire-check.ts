@@ -200,6 +200,7 @@ export type WireChecks = [
   Ok<Values<P.Verdict, W.Verdict>>,
   Ok<Fields<A.PutSessionOrder, W.PutSessionOrder>>,
   Ok<Fields<A.NewRoom, W.CreateRoomRequest>>,
+  Ok<Fields<P.CreateSessionRequest, W.CreateSessionRequest>>,
   Ok<Fields<A.McpHeader, W.McpHeader>>,
   Ok<Fields<A.McpServerFields, W.McpServerRequest>>,
   Ok<Fields<A.ProviderFields, W.ProviderRequest>>,

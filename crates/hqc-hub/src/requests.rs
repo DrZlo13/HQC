@@ -866,7 +866,7 @@ pub async fn open_of(app: &AppState, owner: Uuid) -> anyhow::Result<Vec<OpenRequ
          WHERE p.closed_at IS NULL
            AND p.kind IN ('approval', 'clarify', 'worker_approval', 'move', 'secret', 'follow', 'publish', 'card', 'api')
            AND p.approver_id IS NULL
-           AND s.owner_id = $1 AND NOT s.archived
+           AND s.owner_id = $1 AND NOT s.archived AND NOT s.prepared
          ORDER BY p.created_at, p.id",
     )
     .bind(owner)

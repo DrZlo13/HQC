@@ -135,6 +135,10 @@ pub(crate) fn clip(s: &str, n: usize) -> String {
 
 /// Decide whether a stored event is worth a push and to whom; sending is spawned.
 pub fn on_event(app: &AppState, s: &SessionRow, row: &EventRow, kind: &EventKind) {
+    // Nobody sees a prepared session: a start of it that fails is not the owner's to hear of.
+    if s.prepared {
+        return;
+    }
     // The stop an approver made of the session: who, and which request (the body is made with
     // what the request was).
     let mut stopped_by = None;

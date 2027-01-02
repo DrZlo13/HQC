@@ -15,10 +15,13 @@ class FakeWs {
   onmessage: ((m: { data: unknown }) => void) | null = null;
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
+  sent: unknown[] = [];
   constructor(readonly url: string) {
     FakeWs.all.push(this);
   }
-  send(): void {}
+  send(data: string): void {
+    this.sent.push(JSON.parse(data));
+  }
   close(): void {
     this.closed = true;
     this.onclose?.();
@@ -125,6 +128,28 @@ it('drops what comes out of the stream after the socket was replaced, and reconn
   await vi.waitFor(() => expect(next.ws.closed).toBe(true));
   expect(next.titles).toEqual([]);
   next.socket.stop();
+});
+
+it('sends a prepare once, repeats it after a reconnect, and not after an unprepare', () => {
+  const { ws, socket } = connect();
+  const frame = { type: 'prepare_session', project_id: 'p1', session: { model: 'opus' } } as const;
+  const reconnect = () => {
+    FakeWs.all.at(-1)!.close();
+    socket.nudge();
+    const next = FakeWs.all.at(-1)!;
+    next.onopen!();
+    return next;
+  };
+  socket.unprepare();
+  socket.prepare(frame);
+  socket.prepare({ ...frame });
+  expect(ws.sent).toEqual([{ type: 'subscribe_summary' }, frame]);
+  const second = reconnect();
+  expect(second.sent).toEqual([{ type: 'subscribe_summary' }, frame]);
+  socket.unprepare();
+  expect(second.sent.at(-1)).toEqual({ type: 'unprepare_session' });
+  expect(reconnect().sent).toEqual([{ type: 'subscribe_summary' }]);
+  socket.stop();
 });
 
 it('tells a summary of every session from one session that changed', async () => {

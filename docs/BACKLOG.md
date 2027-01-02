@@ -81,8 +81,8 @@ Second:
   #42 and the extra session after `/clear` go away. Checked live that the CLI does it.
 - Notes to an answer to the agent's questions ("skipped", "answered in the chat") instead of the
   general "The user did not answer the questions." (Claude Code: `annotations`).
-- The agent's MCP servers: which are up, reconnect a failed one or turn one off without a restart
-  (Claude Code: `mcp_status`, `mcp_reconnect`, `mcp_toggle`).
+- The agent's MCP servers: which are up, turn one off without a restart (Claude Code:
+  `mcp_status`, `mcp_toggle`).
 - The session's state from the CLI itself (idle, running, waiting for a person) instead of the
   worker's guesses (Claude Code: `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`).
 - Why the agent failed to start, instead of the last line of stderr in 500 ms (Claude Code:

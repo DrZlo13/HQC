@@ -652,6 +652,7 @@ const API_EXAMPLES: Record<string, ApiUse> = {
   'api.schedules.json': parseScheduleList,
   'api.search.json': parseSearchPage,
   'api.files.json': parseFilePage,
+  'api.mcp_reconnect.request.json': 'sent',
   'api.secret.json': 'inline',
   'api.secret.request.json': 'sent',
   'api.secret.request.key.json': 'sent',

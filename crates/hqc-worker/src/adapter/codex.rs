@@ -505,6 +505,7 @@ impl Shared {
             model: None,
             goal: None,
             shared_secret: None,
+            mcp_servers: None,
         })
     }
 
@@ -954,6 +955,7 @@ impl Shared {
                     model: None,
                     goal: None,
                     shared_secret: None,
+                    mcp_servers: None,
                 }));
             }
             Some("subAgentActivity") => self.sub_agent_activity(item, out),
@@ -1221,6 +1223,7 @@ impl Shared {
             model: None,
             goal: None,
             shared_secret: None,
+            mcp_servers: None,
         }));
         self.children_events(out);
     }

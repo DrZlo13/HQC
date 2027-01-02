@@ -173,6 +173,10 @@ export interface ChatActions {
   /** The web page of the repository the session's folder is a clone of: `#123` in the owner's
    *  messages links into it. */
   repository?: string;
+  /** Reconnects a failed MCP server of the session's agent (SPEC 0.416); rejects with the
+   *  reason. Absent where the session takes none: a room, the service session, an archived one,
+   *  while VS Code holds it, and where the card is shown away from its session. */
+  reconnectMcp?(server: string): Promise<void>;
   /** Opens the artifact in a new tab; `download`: as an attachment. */
   openArtifact(id: string, download?: boolean): void;
   /** Shows an image or a Markdown text in the viewer over the chat; absent (the requests
@@ -900,6 +904,7 @@ function SystemLine({ event, now, actions }: { event: EventOf<'system'>; now?: (
       </Line>
     );
   }
+  const offered = actions.reconnectMcp ? reconnectable(event.seq, p, actions.timeline) : [];
   return (
     <Line kind={caption ? kind : 'system'} rx={rx}>
       {warning && (
@@ -909,7 +914,59 @@ function SystemLine({ event, now, actions }: { event: EventOf<'system'>; now?: (
       )}
       {caption && <b>{caption}</b>}
       <Markdown text={p.text} marks={ownMarks(actions, event.seq)} rxText={event.seq} />
+      {offered.length > 0 && <McpReconnect servers={offered} reconnect={actions.reconnectMcp!} />}
     </Line>
+  );
+}
+
+/** The servers that get "Reconnect" at the line `p` at `seq`. A line of the servers not
+ *  connected is the whole list of its time, so only the newest one has them: its `failed`
+ *  servers but those a later line says are connected. */
+function reconnectable(seq: number | undefined, p: EventOf<'system'>['payload'], timeline: Timeline): string[] {
+  if (p.code !== 'mcp_not_connected') return [];
+  const failed = (p.mcp_servers ?? []).filter((s) => s.status === 'failed').map((s) => s.name);
+  if (!failed.length) return [];
+  const connected = new Set<string>();
+  const items = timeline.items();
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind !== 'event' || it.event.type !== 'system') continue;
+    const later = it.event.payload;
+    if (later.code === 'mcp_not_connected') return it.event.seq === seq ? failed.filter((name) => !connected.has(name)) : [];
+    if (later.code === 'mcp_server_status') for (const s of later.mcp_servers ?? []) if (s.status === 'connected') connected.add(s.name);
+  }
+  return [];
+}
+
+/** "Reconnect <name>" for each of `servers`, one reconnect at a time, and why the last one failed,
+ *  while its server still has a button: another window may have reconnected it. */
+function McpReconnect({ servers, reconnect }: { servers: string[]; reconnect(server: string): Promise<void> }) {
+  const { busy, error, run } = useAction();
+  const [pressed, setPressed] = useState<string>();
+  return (
+    <>
+      {servers.map((server) => (
+        <button
+          key={server}
+          type="button"
+          class="btn btn-small btn-outline"
+          disabled={busy}
+          onClick={() =>
+            run(() => {
+              setPressed(server);
+              return reconnect(server);
+            })
+          }
+        >
+          {busy && pressed === server ? `Reconnecting ${server}…` : `Reconnect ${server}`}
+        </button>
+      ))}
+      {error && pressed && servers.includes(pressed) && (
+        <span class="line-mcp-error" role="alert">
+          {error}
+        </span>
+      )}
+    </>
   );
 }
 

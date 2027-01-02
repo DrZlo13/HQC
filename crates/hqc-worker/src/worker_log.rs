@@ -249,6 +249,7 @@ pub fn event(session_id: Uuid, line: &LogLine) -> serde_json::Value {
             model: None,
             goal: None,
             shared_secret: None,
+            mcp_servers: None,
         },
     );
     ev.ts = line.ts;

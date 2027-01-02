@@ -342,6 +342,7 @@ fn shape(events: &[AdapterEvent]) -> Vec<String> {
             AdapterEvent::QuietTaken { .. } => "quiet_taken".into(),
             AdapterEvent::QuietCancelled { .. } => "quiet_cancelled".into(),
             AdapterEvent::SideAnswer { .. } => "side_answer".into(),
+            AdapterEvent::McpReconnected { .. } => "mcp_reconnected".into(),
             AdapterEvent::Event(e) => match &e.kind {
                 EventKind::AgentDelta { .. } => "delta".into(),
                 EventKind::AgentMessage { r#final, .. } => format!("agent.message:{final}"),
@@ -8109,6 +8110,7 @@ fn a_refused_model_switch_is_a_line_and_the_kept_model() {
             model: Some("claude-opus-5-5".into()),
             goal: None,
             shared_secret: None,
+            mcp_servers: None,
         }
     );
 }
@@ -8356,6 +8358,190 @@ fn init_problems_are_lines_when_they_change() {
             "MCP servers not connected: slow (failed), docs (needs-auth)".into()
         )]
     );
+}
+
+/// The line of the servers not connected lists them with their status. A reconnect is
+/// `control_request {subtype: mcp_reconnect, serverName}`: its success is a `system
+/// mcp_server_status` line, after which a new failure of the server is a line again; its refusal
+/// is the CLI's text and no line.
+#[test]
+fn an_mcp_server_is_reconnected() {
+    let mut core = Core::new(Uuid::now_v7());
+    let init = json!({"type": "system", "subtype": "init", "model": "claude-opus-5-5",
+        "permissionMode": "default", "session_id": "s",
+        "mcp_servers": [{"name": "slow", "status": "failed"},
+            {"name": "docs", "status": "needs-auth"}]})
+    .to_string();
+    let servers = |actions: &[Action]| -> Vec<Vec<(String, String)>> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Emit(AdapterEvent::Event(e)) => match &e.kind {
+                    EventKind::System { mcp_servers, .. } => mcp_servers.as_ref(),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .map(|list| {
+                list.iter()
+                    .map(|m| (m.name.clone(), m.status.clone()))
+                    .collect()
+            })
+            .collect()
+    };
+    let named = |name: &str, status: &str| (name.to_string(), status.to_string());
+    let down = vec![named("slow", "failed"), named("docs", "needs-auth")];
+    assert_eq!(servers(&core.on_line(&init)), std::slice::from_ref(&down));
+
+    let answer = |core: &mut Core, id: &str, error: Option<&str>| {
+        let sent = core.mcp_reconnect(id, "slow");
+        let [Action::Write(v)] = &sent[..] else {
+            panic!("not written: {sent:?}");
+        };
+        assert_eq!(
+            v["request"],
+            json!({"subtype": "mcp_reconnect", "serverName": "slow"})
+        );
+        let mut response = json!({"subtype": "success", "request_id": v["request_id"]});
+        if let Some(e) = error {
+            response["subtype"] = "error".into();
+            response["error"] = e.into();
+        }
+        core.on_line(&json!({"type": "control_response", "response": response}).to_string())
+    };
+
+    let refused = answer(&mut core, "h-1", Some("Connection closed"));
+    assert!(
+        matches!(
+            &refused[..],
+            [Action::Emit(AdapterEvent::McpReconnected { request_id, error: Some(e) })]
+                if request_id == "h-1" && e == "Connection closed"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(servers(&core.on_line(&init)), Vec::<Vec<_>>::new());
+
+    let connected = answer(&mut core, "h-2", None);
+    assert_eq!(
+        system_events(&connected),
+        [("mcp_server_status".into(), "slow reconnected".into())]
+    );
+    assert_eq!(servers(&connected), [vec![named("slow", "connected")]]);
+    assert!(matches!(
+        connected.last(),
+        Some(Action::Emit(AdapterEvent::McpReconnected {
+            error: None,
+            ..
+        }))
+    ));
+    assert_eq!(servers(&core.on_line(&init)), [down]);
+}
+
+/// A server that is connected, by the latest `init` or a reconnect since, is not reconnected:
+/// nothing is written, and the request is answered at once.
+#[test]
+fn a_connected_mcp_server_is_left_alone() {
+    let mut core = Core::new(Uuid::now_v7());
+    let init = |status: &str| {
+        json!({"type": "system", "subtype": "init", "model": "claude-opus-5-5",
+            "permissionMode": "default", "session_id": "s",
+            "mcp_servers": [{"name": "docs", "status": status}]})
+        .to_string()
+    };
+    core.on_line(&init("connected"));
+    let left = core.mcp_reconnect("h-1", "docs");
+    assert_eq!(
+        system_events(&left),
+        [("mcp_server_status".into(), "docs is connected".into())]
+    );
+    assert!(
+        matches!(
+            &left[..],
+            [_, Action::Emit(AdapterEvent::McpReconnected { request_id, error: None })]
+                if request_id == "h-1"
+        ),
+        "{left:?}"
+    );
+    assert!(!core.reconnecting());
+    core.on_line(&init("failed"));
+    assert!(matches!(
+        core.mcp_reconnect("h-2", "docs")[..],
+        [Action::Write(_)]
+    ));
+    assert!(core.reconnecting());
+}
+
+/// A reconnect asked for again before its answer (another page of the chat, a reload) is not
+/// written again, which would close the connection just made: one answer is both requests'.
+/// Another server's is refused meanwhile.
+#[test]
+fn one_mcp_server_is_reconnected_at_a_time() {
+    let mut core = Core::new(Uuid::now_v7());
+    for error in [Some("Connection closed"), None] {
+        let first = core.mcp_reconnect("h-1", "slow");
+        let [Action::Write(v)] = &first[..] else {
+            panic!("not written: {first:?}");
+        };
+        assert!(core.mcp_reconnect("h-2", "slow").is_empty());
+        let other = core.mcp_reconnect("h-3", "docs");
+        assert!(
+            matches!(
+                &other[..],
+                [Action::Emit(AdapterEvent::McpReconnected { request_id, error: Some(_) })]
+                    if request_id == "h-3"
+            ),
+            "{other:?}"
+        );
+        let mut response = json!({"subtype": "success", "request_id": v["request_id"]});
+        if let Some(e) = error {
+            response["subtype"] = "error".into();
+            response["error"] = e.into();
+        }
+        let out =
+            core.on_line(&json!({"type": "control_response", "response": response}).to_string());
+        let answered: Vec<_> = out
+            .iter()
+            .filter_map(|a| match a {
+                Action::Emit(AdapterEvent::McpReconnected { request_id, error }) => {
+                    Some((request_id.as_str(), error.as_deref()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answered, [("h-1", error), ("h-2", error)]);
+        assert_eq!(system_events(&out).len(), usize::from(error.is_none()));
+        assert!(!core.reconnecting());
+    }
+}
+
+/// A CLI that connects an MCP server reads nothing: an interrupt it does not answer meanwhile
+/// ends nothing, until the reconnect's own time is over with no answer to it either.
+#[tokio::test]
+async fn an_interrupt_waits_out_a_reconnect() {
+    let fx = fixture!("permission-allow");
+    let mut h = Harness::start_with_options(
+        ScriptedClaude::new(&running_turn(&fx)),
+        fx.claude_session(),
+        |o| {
+            o.interrupt_answer = Duration::from_millis(50);
+            o.mcp_reconnect_limit = Duration::from_secs(1);
+        },
+    )
+    .await;
+    start_the_turn(&mut h).await;
+    h.adapter.mcp_reconnect("h-1", "slow").await.unwrap();
+    h.adapter.stop().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.claude.signals(), []);
+    let mut last = h.next().await;
+    while matches!(last, AdapterEvent::Event(_)) {
+        last = h.next().await;
+    }
+    assert!(
+        matches!(last, AdapterEvent::Exited { error: Some(_) }),
+        "{last:?}"
+    );
+    assert_eq!(h.claude.signals(), [Sig::Terminate]);
 }
 
 /// SPEC §8.1: the CLI sends a thinking estimate with every piece of a thinking, about ten a

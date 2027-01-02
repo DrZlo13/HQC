@@ -1433,3 +1433,99 @@ async fn a_subagent_is_stopped_alone() {
         .starts_with("hqc-stop-task-"));
     w.stop().await;
 }
+
+/// `session.mcp_reconnect` reaches the CLI as `control_request {subtype: mcp_reconnect,
+/// serverName}`: a server that connects is a `system mcp_server_status` line and a `result`, a
+/// refusal an `error` with the CLI's text, and with no process there is nothing to ask.
+#[tokio::test]
+async fn an_mcp_server_is_reconnected() {
+    let env = Env::new();
+    let claude = ScriptedClaude::new(
+        r#"{"type":"system","subtype":"init","model":"claude-opus-5-5","permissionMode":"default","session_id":"s","mcp_servers":[{"name":"gworkspace","status":"failed"}]}"#,
+    )
+    .answering_mcp_reconnects();
+    let factory = ClaudeCodeAdapters::new(
+        ClaudeOptions {
+            config_dir: Some(env.dir.path().join("claude-config")),
+            ..ClaudeOptions::default()
+        },
+        Arc::new(claude.clone()),
+    );
+    let mut hub = FakeHub::start().await;
+    let w = start_worker_factory(&env, env.config(&hub.url()), Arc::new(factory));
+    let mut c = hub.accept().await;
+    c.handshake().await;
+    let sid = Uuid::now_v7();
+    let reconnect = |server: &str| json!({"request_id": "r", "session_id": sid, "server": server});
+
+    let id = c
+        .frame("session.mcp_reconnect", reconnect("gworkspace"))
+        .await;
+    let f = c.expect("error").await;
+    assert_eq!(f["id"], id.as_str(), "{f}");
+    assert_eq!(f["payload"]["code"], "not_running", "{f}");
+
+    c.frame("session.start", env.start_payload(sid)).await;
+    c.expect("ack").await;
+    c.frame(
+        "session.input",
+        json!({"session_id": sid, "event_id": Uuid::now_v7(), "text": "go",
+               "artifact_ids": [], "peer_prefix": []}),
+    )
+    .await;
+    let line =
+        |code: &'static str| move |f: &Value| f["payload"]["event"]["payload"]["code"] == code;
+    let down = loop {
+        let f = c.expect("event").await;
+        if line("mcp_not_connected")(&f) {
+            break f["payload"]["event"]["payload"].clone();
+        }
+    };
+    assert_eq!(
+        down["mcp_servers"],
+        json!([{"name": "gworkspace", "status": "failed"}])
+    );
+
+    let id = c
+        .frame("session.mcp_reconnect", reconnect("gworkspace"))
+        .await;
+    let (mut up, mut result) = (None, None);
+    while up.is_none() || result.is_none() {
+        let f = c.recv().await;
+        match f["type"].as_str().unwrap() {
+            "result" => result = Some(f),
+            "event" if line("mcp_server_status")(&f) => {
+                up = Some(f["payload"]["event"]["payload"].clone())
+            }
+            _ => {}
+        }
+    }
+    let up = up.unwrap();
+    assert_eq!(up["text"], "gworkspace reconnected");
+    assert_eq!(
+        up["mcp_servers"],
+        json!([{"name": "gworkspace", "status": "connected"}])
+    );
+    let result = result.unwrap();
+    assert_eq!(
+        result["payload"],
+        json!({"request_id": id, "mcp_status": "connected"})
+    );
+    assert!(claude
+        .stdin()
+        .iter()
+        .any(|v| v["request"] == json!({"subtype": "mcp_reconnect", "serverName": "gworkspace"})));
+
+    let id = c.frame("session.mcp_reconnect", reconnect("nope")).await;
+    let f = c.expect("error").await;
+    assert_eq!(f["id"], id.as_str(), "{f}");
+    assert_eq!(
+        (&f["payload"]["code"], &f["payload"]["message"]),
+        (
+            &json!("mcp_reconnect_failed"),
+            &json!("Server not found: nope")
+        ),
+        "{f}"
+    );
+    w.stop().await;
+}

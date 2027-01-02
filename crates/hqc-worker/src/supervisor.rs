@@ -129,10 +129,10 @@ use hqc_proto::event::{ArtifactKind, EventKind, LiveKind, PeerMode, WorkflowAgen
 use hqc_proto::frame::{
     error_code, is_slash_command, Ack, ClaudeAuthResult, ClaudeLoginDoneResult, ClaudeLoginResult,
     Envelope, HeldBy, HubFrame, InputNowResult, InputWithdrawnResult, LockedBy, LongRuns,
-    PermissionMode, ProcessState, RequestResult, ResultBody, Runtime, SecretOutcome, SecretPut,
-    SecretPutResult, SecretValue, SessionInput, StartMode, SubagentHistoryResult,
-    SubagentLeftovers, TitleRequest, TitleResult, VaultListResult, WireError, WorkerFrame,
-    WorkspaceKeyDeleteResult, WorkspaceKeysResult, MAX_SUBAGENT_TASK,
+    McpReconnectResult, PermissionMode, ProcessState, RequestResult, ResultBody, Runtime,
+    SecretOutcome, SecretPut, SecretPutResult, SecretValue, SessionInput, StartMode,
+    SubagentHistoryResult, SubagentLeftovers, TitleRequest, TitleResult, VaultListResult,
+    WireError, WorkerFrame, WorkspaceKeyDeleteResult, WorkspaceKeysResult, MAX_SUBAGENT_TASK,
 };
 
 /// Why `secret.put` and the workspace keys are refused on a worker without them (SPEC 0.147).
@@ -198,6 +198,11 @@ pub fn wire_error(code: &str, message: impl Into<String>, retryable: bool) -> Wo
         retryable,
         details: None,
     })
+}
+
+/// `error {not_running}`: a request that needs the agent's process found none.
+fn not_running() -> WorkerFrame {
+    wire_error(error_code::NOT_RUNNING, "the agent is not running", false)
 }
 
 /// `error {not_now}`: the runtime cannot take the input into the running turn now (SPEC 0.219).
@@ -385,6 +390,11 @@ enum Cmd {
         id: String,
         task_id: String,
         on: bool,
+    },
+    /// Reconnect an MCP server of the agent (`session.mcp_reconnect`).
+    McpReconnect {
+        id: String,
+        server: String,
     },
     /// A side question for the agent (`session.side_question`).
     SideQuestion {
@@ -756,6 +766,19 @@ impl Supervisor {
                     return;
                 }
                 (session_id, Cmd::LongRunNotes { id, task_id, on })
+            }
+            HubFrame::SessionMcpReconnect(r) => {
+                if !self.sessions.contains_key(&r.session_id) {
+                    self.link.reply(&id, not_running());
+                    return;
+                }
+                (
+                    r.session_id,
+                    Cmd::McpReconnect {
+                        id,
+                        server: r.server,
+                    },
+                )
             }
             HubFrame::SessionSideQuestion {
                 session_id,
@@ -1457,6 +1480,7 @@ impl Supervisor {
             background_tasks: 0,
             background_quiet: false,
             side_pending: Vec::new(),
+            mcp_pending: Vec::new(),
             token_rate: 0,
             foreground_calls: Vec::new(),
             activity: None,
@@ -1492,6 +1516,7 @@ fn id_of(c: &Cmd) -> String {
         | Cmd::Background { id, .. }
         | Cmd::StopTask { id, .. }
         | Cmd::LongRunNotes { id, .. }
+        | Cmd::McpReconnect { id, .. }
         | Cmd::SideQuestion { id, .. }
         | Cmd::SubagentHistory { id, .. }
         | Cmd::Withdraw { id, .. }
@@ -1751,6 +1776,9 @@ struct Session {
     /// their `side.question`: idle unload waits for them, and a process that ends answers them
     /// with an error.
     side_pending: Vec<Uuid>,
+    /// The hub's requests to reconnect an MCP server that the runtime has not answered, by
+    /// their frame id.
+    mcp_pending: Vec<String>,
     /// The last `tokens.rate` sent.
     token_rate: u32,
     /// The calls the runtime runs in the foreground ([`AdapterEvent::ForegroundCalls`]),
@@ -1857,8 +1885,8 @@ impl Session {
 
     /// Whether the agent does something a stop would cut: a turn, its own or ours, input that
     /// waits for it, a background subagent or command (they outlive the turn and may be silent
-    /// for long, a build), a side question, a mode switch under way. Armed wakeups and cron jobs
-    /// are not work: they may wait for hours.
+    /// for long, a build), a side question, an MCP server's reconnect, a mode switch under way.
+    /// Armed wakeups and cron jobs are not work: they may wait for hours.
     fn working(&self) -> bool {
         !self.queue.is_empty()
             || (self.state == ProcessState::Running
@@ -1868,7 +1896,8 @@ impl Session {
                     || !self.quiet_out.is_empty()
                     || self.subagents > 0
                     || self.background_tasks > 0
-                    || !self.side_pending.is_empty()))
+                    || !self.side_pending.is_empty()
+                    || !self.mcp_pending.is_empty()))
     }
 
     fn idle_deadline(&self) -> Option<Instant> {
@@ -2025,6 +2054,23 @@ impl Session {
                     }
                 }
                 self.link.reply(&id, ack(None));
+            }
+            Cmd::McpReconnect { id, server } => {
+                if self.state != ProcessState::Running {
+                    self.link.reply(&id, not_running());
+                    return;
+                }
+                // The answer comes as `AdapterEvent::McpReconnected`: the session's loop does
+                // not wait for it.
+                self.mcp_pending.push(id.clone());
+                if let Err(e) = self.adapter.mcp_reconnect(&id, &server).await {
+                    tracing::warn!(session_id = %self.id, "mcp_reconnect failed: {e:#}");
+                    self.mcp_pending.retain(|p| *p != id);
+                    self.link.reply(
+                        &id,
+                        wire_error(error_code::INTERNAL, format!("{e:#}"), false),
+                    );
+                }
             }
             Cmd::SideQuestion {
                 id,
@@ -3423,6 +3469,19 @@ impl Session {
                 }
                 self.send_event(event);
             }
+            AdapterEvent::McpReconnected { request_id, error } => {
+                self.mcp_pending.retain(|p| *p != request_id);
+                let frame = match error {
+                    None => WorkerFrame::Result(RequestResult {
+                        request_id: request_id.clone(),
+                        body: ResultBody::McpReconnect(McpReconnectResult {
+                            mcp_status: "connected".into(),
+                        }),
+                    }),
+                    Some(e) => wire_error(error_code::MCP_RECONNECT_FAILED, e, false),
+                };
+                self.link.reply(&request_id, frame);
+            }
             AdapterEvent::SideAnswer {
                 event_id,
                 text,
@@ -4148,6 +4207,9 @@ impl Session {
             // The next process starts in the work directory.
             self.agent_cwd = None;
             self.agent_options.clear();
+            for id in std::mem::take(&mut self.mcp_pending) {
+                self.link.reply(&id, not_running());
+            }
             for q in std::mem::take(&mut self.side_pending) {
                 self.side_answer(q, None, Some(SIDE_PROCESS_ENDED));
             }
@@ -4231,6 +4293,7 @@ impl Session {
                 model: None,
                 goal: None,
                 shared_secret: None,
+                mcp_servers: None,
             },
         );
         if let Err(e) = self.link.event(ev) {

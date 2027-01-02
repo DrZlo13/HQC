@@ -1,6 +1,6 @@
 # hqc — technical specification
 
-Version 0.415, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
+Version 0.416, 2027-01-02. Status: the architecture agreed after six reviews and a survey of
 similar systems (§22), before implementation started. Changes are in §23, old versions in
 `SPEC-CHANGELOG.md`. Marks: **[decision]** — decided, needs confirmation;
 **[verify]** — needs checking on a real build.
@@ -884,7 +884,8 @@ the client renders only them. The "source" column is the component that produces
 | `model_refusal_fallback` | worker (adapter) | since 0.179: the model refused and another model answered; `text` as for `model_fallback`; the refused answer is taken back by a `retraction` (§8.1) |
 | `model_refusal` | worker (adapter) | since 0.179: the model refused and no other model answered; `text` is the runtime's, or "<model> refused to answer" and the API's explanation (§8.1) |
 | `model_not_switched` | worker (adapter) | since 0.179: the runtime refused a switch to the model the user chose (since 0.195 also the model it was started with, Claude Code's `model_restriction`, §8.1); `text` gives its reason and the model it kept, `model` that model, which the hub makes the session's model (`agent.model`) when it is a name hqc takes from the user (§6, §8.1) |
-| `mcp_not_connected` | worker (adapter) | since 0.179: MCP servers of the agent that are not connected and not turned off; `text` "MCP servers not connected: <name> (<status>), …", given when that list changes (§8.1) |
+| `mcp_not_connected` | worker (adapter) | since 0.179: MCP servers of the agent that are not connected and not turned off; `text` "MCP servers not connected: <name> (<status>), …", given when that list changes (§8.1); since 0.416 `mcp_servers` [{name, status}] lists them |
+| `mcp_server_status` | worker (adapter) | since 0.416: an MCP server of the agent was reconnected on the owner's request (§8.1); `text` "<name> reconnected", or "<name> is connected" when it was connected already, `mcp_servers` [{name, status: "connected"}] |
 | `mcp_server_failed` | worker | since 0.262: a local MCP server of the session's environment (§14 `mcp_servers`) could not start: a missing program or folder, a value Vaultwarden did not give; `text` "The MCP server <name> of this machine could not start: <why>", never a value; the agent goes on without its tools |
 | `plugin_errors` | worker (adapter) | since 0.179: plugins of the runtime that did not load in full; `text` "Plugin errors: <plugin>: <message>; …", given when that list changes (§8.1) |
 | `agent_start_failed` | hub | the agent failed to start 3 times in a row (or non-retryably); `pending` inputs became `failed` (§5.2) |
@@ -1011,7 +1012,8 @@ input or `session.start` with it.
   `protocol_version_unsupported` (`details: {min_version}`), `unauthorized`,
   `unknown_session`, `invalid_frame`, `agent_start_failed`, `internal`, `locked_vscode`
   (the worker's answer to a `session.input` of a session it has released, §9.3), `mirror_quota`
-  (the hub's answer to a `mirror.event` of a new transcript over the daily limit, §9.1, §20).
+  (the hub's answer to a `mirror.event` of a new transcript over the daily limit, §9.1, §20),
+  since 0.416 `not_running` and `mcp_reconnect_failed` (`session.mcp_reconnect`, §5.3).
   Codes are strings, the list is open; an unknown code is handled as `internal`.
 
 ### 5.1 Enrollment and version
@@ -1522,6 +1524,16 @@ MCP calls (worker → hub → worker):
   sends a `stoppable` row of the session's `subagents.live` (§4).
   Like `session.kill` it is acked also when no agent runs; what the runtime answers (stopped,
   refused) is only in the worker's log, and the task's end comes as any end of it.
+- `session.mcp_reconnect` {request_id, session_id, server} → `result {request_id,
+  mcp_status: "connected"}` (since 0.416; examples `hub.session.mcp_reconnect.json`,
+  `worker.result.mcp_reconnect.json`) — reconnect MCP server `server` of the session's running
+  agent, mid-turn too, with no restart of the process (Claude Code: the `mcp_reconnect` control
+  request, §8.1). A server that is connected is not reconnected: the answer comes at once, with
+  the line "<name> is connected". The answer comes once the runtime has one; until then the
+  session counts as working (no idle unload, §17.3). `error`: `mcp_reconnect_failed` with the
+  runtime's text, or from the worker while another server's reconnect runs, `not_running` when no
+  process runs or it stops before the answer, `internal` from a runtime that cannot reconnect a
+  server; a worker older than 0.416 answers `invalid_frame`.
 - `session.long_run_notes` {session_id, task_id, on} → `ack` (since 0.362) — turn the long-run
   notes about the agent's task `task_id` on or off (`on`, §8.1); the task and the turn go on.
   The client sends a row of the session's `subagents.live` that carries `long_run_notes` (§4).
@@ -2906,6 +2918,26 @@ the rest is marked "later"):
   the hub also stores `side.answer {error}` at once when the worker goes away between its check
   and the send. A text with U+0000 is stored and sent with it replaced, as any text. The client sends it for a composer text `/btw
   <question>` or `/side <question>` (§6 client layout).
+- `POST /api/sessions/{id}/mcp/reconnect` {server} → `{server, status: "connected"}` (since
+  0.416; `write` level, as `/stop`; `api.mcp_reconnect.request.json`): `session.mcp_reconnect`
+  to the worker (§5.3), the reply once the server is connected. `409`: `room`, `archived`,
+  `locked_vscode` while VS Code holds the session, `system_session`, `not_running` "the agent is
+  not running: its next message starts it with all its servers", `worker_offline`. The
+  runtime's refusal is `422 mcp_reconnect_failed` with its text; no answer in 40 s (Claude Code
+  gives a server 30 s to connect) `504 worker_timeout`; another `error` of the worker `502` with
+  its code and message (an older worker: `invalid_frame`); it takes no `fs.*` slot. `server` is
+  one line of 1 to 200 characters, else `400`. While a server is being connected, 30 s at most,
+  Claude Code reads nothing, so a Stop, a message, an answer to a request and a switch of the
+  permission mode wait for the end of it, and taking back or sending now a message it has already
+  fails after 2 s. The client's buttons: each line "MCP servers not connected"
+  (`mcp_not_connected` with `mcp_servers`, §4) is the whole list of its time, so only the newest
+  one of the feed has them: "Reconnect <name>" after its text for each `failed` server that no
+  later `mcp_server_status` names `connected`; none in a room, an archived or service session, nor
+  while VS Code holds the session. An open chat runs one reconnect at a time: meanwhile every
+  button is disabled and the pressed one says "Reconnecting <name>…"; an error stands after the
+  buttons. Asked for again from another page before its answer, a server's reconnect is the same
+  one: both get its answer; another server's is refused. An event without `mcp_servers` (an older
+  worker) is its text alone.
 - `POST /api/sessions/{id}/tasks/{task_id}/stop` → `{sent}` (since 0.161; `write` level, as
   `/stop`): `session.stop_task` to the worker (§5.3), `sent: false` when the worker is not
   connected; nothing comes back of what the runtime did, the task's row leaves
@@ -6223,10 +6255,10 @@ Tools act with the session owner's rights; the agent has no rights of its own.
   session with an approver, the owner is asked; in `auto` and `allow_all` the call runs at once:
   - a session: `POST /api/sessions/{id}/archive|unarchive|stop|pause|resume|restart|fork|
     takeover|background|retry`, `POST /api/sessions/{id}/tasks/{task}/stop`, `POST
-    /api/sessions/{id}/inputs/{event}/now`, `PATCH /api/sessions/{id}` with no field
-    but `title`, `model` and `provider_id`, `PUT /api/sessions/{id}/read_cursor`, `PUT` and
-    `DELETE /api/sessions/{id}/favorite`, `PUT` and `DELETE /api/sessions/{id}/mute`, `PUT
-    /api/sessions/{id}/unread`;
+    /api/sessions/{id}/inputs/{event}/now`, `POST /api/sessions/{id}/mcp/reconnect`, `PATCH
+    /api/sessions/{id}` with no field but `title`, `model` and `provider_id`, `PUT
+    /api/sessions/{id}/read_cursor`, `PUT` and `DELETE /api/sessions/{id}/favorite`, `PUT` and
+    `DELETE /api/sessions/{id}/mute`, `PUT /api/sessions/{id}/unread`;
   - projects and the lists: `POST /api/projects`, `PATCH /api/projects/{id}`, `POST
     /api/projects/{id}/archive|unarchive`, `PUT` and `DELETE /api/projects/{id}/favorite`, `PUT
     /api/projects/{id}/session_order` (the order and the sections of the list, §6), `PUT
@@ -8283,11 +8315,22 @@ by the user) → `system mcp_not_connected` "MCP servers not connected: <name> (
 again in later turns), its `plugin_errors` (`plugin`, `type`, `message`) → `system
 plugin_errors` "Plugin errors: <plugin>: <message>; …"; each line is given when its list
 differs from the one given last in the process, and not when the list empties.
-The CLI repeats on stdout every `control_response` the adapter sent to stdin; the adapter skips
-those lines, and (since 0.161) the CLI's answer to its `initialize`, which since 0.162 gives the
-slash commands (below). `in_reply_to` = the `event_id` of the turn's input, as above, once its
-echo has come (since 0.69; before that, none); an input written into a running turn does not
-change it.
+`session.mcp_reconnect` (§5.3, since 0.416) is `control_request {subtype: "mcp_reconnect",
+serverName}`, answered in the middle of a running turn too: `success` with no `response` once
+the server is connected, `error` with a text ("Connection closed", "Server not found: <name>")
+otherwise; the agent's next request to the model has the server's tools, in the same turn and
+process (checked live on 2.1.354). While it connects a server, 30 s at most, the CLI reads
+nothing from its stdin (checked live on 2.1.354), so an `interrupt` it has not answered ends the
+process only once no reconnect may still keep it busy (35 s from the sending of an unanswered one),
+and a request for another server is refused meanwhile, "another MCP server is being reconnected:
+try again once that is done". A server that the latest `system/init` or a reconnect since says is
+`connected` gets no request, which would close its connection under a call in flight. On `success`
+the adapter emits `system mcp_server_status` "<name> reconnected" and takes the server out of the
+list given last, so that a later failure of it is a line again. The CLI repeats on stdout every
+`control_response` the adapter sent to stdin; the adapter skips those lines, and (since 0.161) the
+CLI's answer to its `initialize`, which since 0.162 gives the slash commands (below).
+`in_reply_to` = the `event_id` of the turn's input, as above, once its echo has come (since 0.69;
+before that, none); an input written into a running turn does not change it.
 
 Cost (since 0.28, T27; checked live on 2.1.308, fixtures `cost-turns`, `cost-resume`):
 `result.total_cost_usd` is the cumulative cost of the whole Claude Code session, not of the turn:
@@ -8592,11 +8635,11 @@ error_during_execution`, the partial reply text comes as a separate `assistant` 
 the process stays alive (checked on 2.1.308). Since 0.201 the adapter also waits for the CLI's
 `control_response` to the `interrupt` (2.1.312 answers it in its input handler, ahead of the
 turn's `result`; not checked live): a CLI that has not answered within 2 s while the turn runs
-is hung, and the process group gets SIGTERM, SIGKILL 5 s later, as a kill does; the Claude app
-waits 1.5 s for that answer. The process is lost with its turn as when it dies (§17.3:
-`agent_exited`, `turn_lost`), and the next input resumes the transcript. After an answer: if
-there is no `result` within 10 s, the process group gets SIGINT; the CLI exits on it, and
-the next input brings the process up via `--resume`.
+(since 0.416 counted once no `mcp_reconnect` keeps it busy, above) is hung, and the process group
+gets SIGTERM, SIGKILL 5 s later, as a kill does; the Claude app waits 1.5 s for that answer. The
+process is lost with its turn as when it dies (§17.3: `agent_exited`, `turn_lost`), and the next
+input resumes the transcript. After an answer: if there is no `result` within 10 s, the process
+group gets SIGINT; the CLI exits on it, and the next input brings the process up via `--resume`.
 Since 0.143, if the turn still runs 10 s after the SIGINT (a process stuck in a tool call that
 the signal does not end), the group gets SIGTERM, and SIGKILL 5 s later, as a kill does: Stop
 ends a stuck session together with the commands it started.
@@ -11746,7 +11789,8 @@ sent now until that worker is connected (§6).
   nothing), so an unload no longer kills a job that has yet to fire. While such a job waits, the process
   holds its slot of `max_sessions`: a new session waits for a slot (`waiting_for_slot`), as it
   does beside any running agent. Since 0.232 an agent is not idle while
-  a side question is unanswered (§17.5).
+  a side question is unanswered (§17.5), nor, since 0.416, while a reconnect of an MCP server is
+  (§5.3).
 - Since 0.201 the worker ends a process with nothing running by closing the CLI's stdin: a CLI
   with nothing to do exits on it, with status 0, and then reports what it could not write
   (`system/session_writes_lost`, `system transcript_not_saved`, §4); SIGTERM was sent before and
@@ -11839,12 +11883,12 @@ sent now until that worker is connected (§6).
   it over and over.
 - A worker that gets `SIGUSR1` (since 0.256) stops as on `SIGTERM`, but only once no session's
   agent works: no turn (its own or one hqc started), no input waiting for it, no background
-  subagent or command, no side question, no mode switch under way; armed wakeups and cron jobs do
-  not count. It waits at most 30 minutes; when agents still work then, the restart is called off
-  (since 0.364; before, it stopped anyway and cut their turns): a warning is logged, the worker
-  keeps running and forgets the request, and a later `SIGUSR1` waits afresh (one during a wait
-  changes nothing). The service manager (`KeepAlive`, `Restart=always`) starts it again: an
-  update then loses nothing an agent was doing.
+  subagent or command, no side question, no MCP server's reconnect, no mode switch under way;
+  armed wakeups and cron jobs do not count. It waits at most 30 minutes; when agents still work
+  then, the restart is called off (since 0.364; before, it stopped anyway and cut their turns): a
+  warning is logged, the worker keeps running and forgets the request, and a later `SIGUSR1` waits
+  afresh (one during a wait changes nothing). The service manager (`KeepAlive`, `Restart=always`)
+  starts it again: an update then loses nothing an agent was doing.
 - An agent process that exits within 500 ms of launch is a failed
   start: the adapter's `start`/`resume` returns an error (the worker replies
   `agent_start_failed`, retryable, §5.2), not "process exited"; otherwise a worker with a
@@ -12393,6 +12437,15 @@ the input queue for an offline worker and a single address for push need shared 
 without a hub each of these would have to be done peer-to-peer.
 
 ## 23. Change history
+### 0.415 → 0.416 (reconnecting a failed MCP server)
+Owner's request: a button that reconnects a fallen MCP server without restarting the session, the
+agent going on where it was. §4: `mcp_servers` on `system mcp_not_connected`, the code
+`mcp_server_status`; §5: the error codes `not_running` and `mcp_reconnect_failed`; §5.3:
+`session.mcp_reconnect`; §6: `POST /api/sessions/{id}/mcp/reconnect` and "Reconnect" at the
+line; §17.3: a pending reconnect holds the agent from idle unload; §7: `hqc_api` may call the
+route; §8.1: the `mcp_reconnect` control request, checked live on 2.1.354. Sign-in, automatic
+reconnects and a panel of servers are not part of it.
+
 ### 0.414 → 0.415 (a Workflow's card and row)
 A `Workflow` call was a row of a tool run with the script as JSON, and nothing showed what ran or
 stopped it. §4: `subagents.live` rows of `kind` `workflow` with its phases and agents, and

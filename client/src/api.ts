@@ -984,6 +984,12 @@ export class Api {
     await this.req('POST', `/api/sessions/${enc(id)}/tasks/${enc(taskId)}/stop`);
   }
 
+  /** Reconnects MCP server `server` of the session's running agent (SPEC 0.416); resolves once
+   *  it is connected, rejects with the reason otherwise. */
+  async mcpReconnect(id: string, server: string): Promise<void> {
+    await this.req('POST', `/api/sessions/${enc(id)}/mcp/reconnect`, { server });
+  }
+
   /** Turns the long-run notes about the agent's task `taskId` on or off (`on`), a row of its
    *  `subagents.live` that carries `long_run_notes`; the row shows the state with the next list. */
   async longRunNotes(id: string, taskId: string, on: boolean): Promise<void> {

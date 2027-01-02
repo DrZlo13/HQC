@@ -100,6 +100,7 @@ export function setupChat(state: SessionState, opts: ChatSetupOptions = {}, onSu
     background: vi.fn(async () => {}),
     // POST /api/sessions/{id}/tasks/{task_id}/stop.
     stopTask: vi.fn(async () => {}),
+    mcpReconnect: vi.fn(async (_id: string, _server: string) => {}),
     // POST /api/sessions/{id}/tasks/{task_id}/long_run_notes.
     longRunNotes: vi.fn(async () => {}),
     // POST /api/sessions/{id}/trigger/url and DELETE /api/sessions/{id}/trigger.

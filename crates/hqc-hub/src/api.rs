@@ -12,17 +12,18 @@ use axum::{
 use chrono::Utc;
 use hqc_proto::{
     api::{
-        self, CandidateList, CreateProject, CreateRoomRequest, CreateSessionRequest,
-        CreateWorkspaceImport, DirList, EnrollConfirmRequest, EnrollConfirmed, EnrollInfo,
-        EnrollPollRequest, EnrollRequest, EnrollStarted, EventPage, InputRequest, InputResponse,
-        PatchProject, PatchWorkspace, ProjectList, PushSubscription, PutSessionOrder,
-        PutSessionSection, SessionList, SessionOrder, SessionOrderMode, SessionSection, VapidKey,
-        WorkspaceList, WorkspaceState, MAX_SECTION_NAME, MAX_SESSION_SECTIONS,
+        self, AgentMcpReconnectRequest, CandidateList, CreateProject, CreateRoomRequest,
+        CreateSessionRequest, CreateWorkspaceImport, DirList, EnrollConfirmRequest,
+        EnrollConfirmed, EnrollInfo, EnrollPollRequest, EnrollRequest, EnrollStarted, EventPage,
+        InputRequest, InputResponse, PatchProject, PatchWorkspace, ProjectList, PushSubscription,
+        PutSessionOrder, PutSessionSection, SessionList, SessionOrder, SessionOrderMode,
+        SessionSection, VapidKey, WorkspaceList, WorkspaceState, MAX_SECTION_NAME,
+        MAX_SESSION_SECTIONS,
     },
     event::{CancelReason, Reaction, ReactionOption},
     frame::{
         error_code, FsListDirs, FsStat, FsStatResult, HubFrame, InputRef, ListCandidates,
-        PermissionMode, ResultBody, SessionCleanup, SubagentHistory,
+        McpReconnect, PermissionMode, ResultBody, SessionCleanup, SubagentHistory,
     },
 };
 use serde::Deserialize;
@@ -2845,7 +2846,7 @@ async fn ask_input(
     frame: impl FnOnce(String) -> HubFrame,
 ) -> ApiResult<ResultBody> {
     let (_slot, sent) = send_input_request(conn, frame)?;
-    input_answer(conn, sent).await
+    input_answer(conn, sent, WORKER_REQUEST_TIMEOUT).await
 }
 
 /// The first half of [`ask_input`]: the frame is queued on `conn` when this returns, and the
@@ -2868,13 +2869,14 @@ fn send_input_request(
 }
 
 /// The second half of [`ask_input`]: the worker's answer to a request sent by
-/// [`send_input_request`].
+/// [`send_input_request`], waited for `timeout`.
 async fn input_answer(
     conn: &crate::worker_ws::WorkerConn,
     sent: crate::worker_ws::SentRequest,
+    timeout: std::time::Duration,
 ) -> ApiResult<ResultBody> {
     let offline = || ApiError::Conflict("worker_offline", "the worker is offline".into());
-    match conn.answer_to(sent, WORKER_REQUEST_TIMEOUT).await {
+    match conn.answer_to(sent, timeout).await {
         Ok(body) => Ok(body),
         Err(RequestError::Offline) => Err(offline()),
         Err(RequestError::Timeout) => Err(ApiError::WorkerTimeout),
@@ -2910,7 +2912,7 @@ fn ask_withdraw(
     tokio::spawn(async move {
         let answer = match sent {
             // The slot is held until the answer is in.
-            Ok((_slot, sent)) => input_answer(&conn, sent).await,
+            Ok((_slot, sent)) => input_answer(&conn, sent, WORKER_REQUEST_TIMEOUT).await,
             Err(e) => Err(e),
         };
         let _ = tx.send(withdraw_settle(&app, &conn, session_id, event_id, answer).await);
@@ -3328,6 +3330,80 @@ pub(crate) async fn restart_agent(app: &AppState, s: &SessionRow) -> bool {
     conn.kill(s.id).await;
     delivery::kick(app, s.id, true).await;
     true
+}
+
+/// How long the hub waits for `session.mcp_reconnect`: Claude Code gives a server 30 s to connect
+/// before it says that it did not.
+const MCP_RECONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(40);
+/// Longest `server` of `POST .../mcp/reconnect`, in characters.
+const MAX_MCP_SERVER_NAME: usize = 200;
+
+/// Why `POST .../mcp/reconnect` has no process to ask.
+const AGENT_NOT_RUNNING: &str =
+    "the agent is not running: its next message starts it with all its servers";
+
+/// `POST /api/sessions/{id}/mcp/reconnect` {server} (since SPEC 0.416): the session's running
+/// agent reconnects that MCP server, mid-turn too: `session.mcp_reconnect` to the worker,
+/// answered once the server is connected. A room `409 room`; no running agent `409
+/// not_running`; the runtime's refusal `422 mcp_reconnect_failed` with its text; the worker
+/// offline, silent or answering another error as for [`input_now`].
+pub async fn reconnect_agent_mcp(
+    State(app): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AgentMcpReconnectRequest>,
+) -> ApiResult<Json<Value>> {
+    let s = session_for(&app, &user, id).await?;
+    not_system(&s)?;
+    driven_from_hqc(&s)?;
+    if s.room_mode.is_some() {
+        return Err(ApiError::Conflict(
+            "room",
+            "a room has no agent of its own".into(),
+        ));
+    }
+    let server = body.server;
+    if server.is_empty()
+        || server.chars().count() > MAX_MCP_SERVER_NAME
+        || server.contains(['\n', '\r'])
+    {
+        return Err(ApiError::BadRequest(format!(
+            "server must be one line of 1 to {MAX_MCP_SERVER_NAME} characters"
+        )));
+    }
+    let not_running = || ApiError::Conflict(error_code::NOT_RUNNING, AGENT_NOT_RUNNING.into());
+    if s.process_state != "running" {
+        return Err(not_running());
+    }
+    let conn = s
+        .worker_id
+        .and_then(|w| app.workers.get(w))
+        .ok_or_else(|| ApiError::Conflict("worker_offline", "the worker is offline".into()))?;
+    // Without an `fs.*` slot: a few servers that hang would keep the owner from a folder list and
+    // Send now.
+    let sent = conn.send_request(|request_id| {
+        HubFrame::SessionMcpReconnect(McpReconnect {
+            request_id,
+            session_id: id,
+            server: server.clone(),
+        })
+    });
+    match input_answer(&conn, sent, MCP_RECONNECT_TIMEOUT).await {
+        Ok(ResultBody::McpReconnect(r)) => {
+            Ok(Json(json!({"server": server, "status": r.mcp_status})))
+        }
+        Ok(other) => Err(anyhow::anyhow!("session.mcp_reconnect answered with {other:?}").into()),
+        Err(ApiError::WorkerError(code, _)) if code == error_code::NOT_RUNNING => {
+            Err(not_running())
+        }
+        Err(ApiError::WorkerError(code, message)) if code == error_code::MCP_RECONNECT_FAILED => {
+            Err(ApiError::Unprocessable(
+                error_code::MCP_RECONNECT_FAILED,
+                message,
+            ))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Longest `task_id` of `POST .../tasks/{task_id}/stop` and `.../long_run_notes`, in bytes.

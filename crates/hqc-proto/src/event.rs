@@ -1157,6 +1157,10 @@ pub enum EventKind {
         /// owner's Copy; never its value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shared_secret: Option<SharedSecret>,
+        /// Only with `mcp_not_connected` and `mcp_server_status` (since SPEC 0.416): the MCP
+        /// servers the line speaks of, each with its status.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp_servers: Option<Vec<McpServerStatus>>,
     },
     /// Events of the session the runtime took back (since SPEC 0.179; Claude Code: the
     /// answer of a model that refused, replaced by another model's): clients do not show
@@ -1384,6 +1388,16 @@ pub struct SharedSecret {
     pub secret_id: Uuid,
     pub name: String,
     pub purpose: String,
+}
+
+/// An MCP server of `system mcp_not_connected` and `mcp_server_status` (SPEC §4, since 0.416):
+/// its name and the status the runtime gives it (Claude Code: `connected`, `failed`,
+/// `needs-auth`, `pending`, `disabled`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpServerStatus {
+    pub name: String,
+    pub status: String,
 }
 
 /// Extra payload of `system session_forked` (SPEC §4, §9.3).
@@ -2601,7 +2615,8 @@ mod tests {
                 compaction: None,
                 model: None,
                 goal: None,
-                shared_secret: None
+                shared_secret: None,
+                mcp_servers: None
             }
         );
     }
@@ -2622,6 +2637,31 @@ mod tests {
         let plain: Event =
             serde_json::from_str(include_str!("../examples/wire/event.system.json")).unwrap();
         assert!(matches!(plain.kind, EventKind::System { model: None, .. }));
+    }
+
+    /// SPEC §4 (0.416): `system mcp_server_status` lists the server it speaks of with its status.
+    #[test]
+    fn a_server_status_line_lists_its_servers() {
+        let src = include_str!("../examples/wire/event.system.mcp_server_status.json");
+        let wire: Value = serde_json::from_str(src).unwrap();
+        let e: Event = serde_json::from_value(wire.clone()).unwrap();
+        let EventKind::System {
+            code, mcp_servers, ..
+        } = &e.kind
+        else {
+            panic!("not system: {:?}", e.kind);
+        };
+        assert_eq!(code, "mcp_server_status");
+        assert_eq!(
+            mcp_servers.as_deref(),
+            Some(
+                &[McpServerStatus {
+                    name: "gworkspace".into(),
+                    status: "connected".into()
+                }][..]
+            )
+        );
+        assert_eq!(serde_json::to_value(&e).unwrap(), wire);
     }
 
     /// SPEC §4 (0.346): `system secret_shared` names the secret and its purpose, and has no value.
@@ -2651,6 +2691,7 @@ mod tests {
             plain.kind,
             EventKind::System {
                 shared_secret: None,
+                mcp_servers: None,
                 ..
             }
         ));

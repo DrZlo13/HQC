@@ -176,6 +176,11 @@ pub mod error_code {
     /// `session.input_now` of an input the runtime cannot take into the running turn now (no
     /// turn runs, a request waits for an answer): the owner's press of Send now is refused.
     pub const NOT_NOW: &str = "not_now";
+    /// `session.mcp_reconnect` of a session whose agent's process does not run.
+    pub const NOT_RUNNING: &str = "not_running";
+    /// `session.mcp_reconnect` refused by the runtime, with its own text, or by the worker while
+    /// another server's reconnect runs.
+    pub const MCP_RECONNECT_FAILED: &str = "mcp_reconnect_failed";
     /// `mirror.event` of a new transcript over the worker's daily limit of imported sessions
     /// (SPEC §9.1, §20); retryable: the worker reads the transcript again later.
     pub const MIRROR_QUOTA: &str = "mirror_quota";
@@ -767,6 +772,12 @@ pub enum HubFrame {
         task_id: String,
         on: bool,
     },
+    /// Reconnect MCP server `server` of the session's running agent, mid-turn too (since SPEC
+    /// 0.416; Claude Code: `mcp_reconnect`): answered with `result` [`McpReconnectResult`] once
+    /// it is connected, or `error` [`error_code::MCP_RECONNECT_FAILED`] with the runtime's
+    /// text, or [`error_code::NOT_RUNNING`] when no agent runs.
+    #[serde(rename = "session.mcp_reconnect")]
+    SessionMcpReconnect(McpReconnect),
     /// A side question for the session's agent (since SPEC 0.232): the runtime answers it
     /// outside the conversation, with no turn of its own and no trace in the agent's context
     /// (Claude Code: `side_question`), a running turn left untouched; an agent not running is
@@ -1285,6 +1296,7 @@ pub enum ResultBody {
     Exported(ExportedResult),
     Imported(ImportedResult),
     Dropped(DroppedResult),
+    McpReconnect(McpReconnectResult),
 }
 
 /// `provider.probe {request_id, base_url}` -> `result {provider_probe}` (since SPEC 0.236).
@@ -1475,6 +1487,23 @@ pub struct Dropped {}
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DroppedResult {
     pub dropped: Dropped,
+}
+
+/// `session.mcp_reconnect {request_id, session_id, server}` (since SPEC 0.416): `request_id`
+/// equals the frame `id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpReconnect {
+    pub request_id: String,
+    pub session_id: Uuid,
+    pub server: String,
+}
+
+/// Result of `session.mcp_reconnect`: the status the server has now, `connected`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpReconnectResult {
+    pub mcp_status: String,
 }
 
 /// `session.input_now {request_id, session_id, event_id}` and `session.withdraw {…}` (since SPEC
@@ -2766,6 +2795,7 @@ mod tests {
         "session.background",
         "session.stop_task",
         "session.long_run_notes",
+        "session.mcp_reconnect",
         "session.side_question",
         "session.subagent_history",
         "session.input_now",
@@ -2887,6 +2917,10 @@ mod tests {
         (
             "session.long_run_notes",
             include_str!("../examples/wire/hub.session.long_run_notes.json"),
+        ),
+        (
+            "session.mcp_reconnect",
+            include_str!("../examples/wire/hub.session.mcp_reconnect.json"),
         ),
         (
             "session.side_question",
@@ -3321,6 +3355,7 @@ mod tests {
             HubFrame::SessionBackground { .. } => "session.background",
             HubFrame::SessionStopTask { .. } => "session.stop_task",
             HubFrame::SessionLongRunNotes { .. } => "session.long_run_notes",
+            HubFrame::SessionMcpReconnect(_) => "session.mcp_reconnect",
             HubFrame::SessionSideQuestion { .. } => "session.side_question",
             HubFrame::SessionSubagentHistory(_) => "session.subagent_history",
             HubFrame::SessionInputNow(_) => "session.input_now",
@@ -3933,6 +3968,10 @@ mod tests {
                 include_str!("../examples/wire/hub.session.withdraw.json"),
                 include_str!("../examples/wire/worker.result.withdrawn.json"),
             ),
+            (
+                include_str!("../examples/wire/hub.session.mcp_reconnect.json"),
+                include_str!("../examples/wire/worker.result.mcp_reconnect.json"),
+            ),
         ];
         for (req, res) in pairs {
             let req: Envelope<HubFrame> = serde_json::from_str(req).unwrap();
@@ -3960,6 +3999,7 @@ mod tests {
                 HubFrame::SessionImport(r) => (&r.request_id, 19),
                 HubFrame::SessionDropTranscript(r) => (&r.request_id, 20),
                 HubFrame::VaultList(r) => (&r.request_id, 21),
+                HubFrame::SessionMcpReconnect(r) => (&r.request_id, 22),
                 other => panic!("not a request: {other:?}"),
             };
             assert_eq!(&req.id, request_id, "request_id is the frame id");
@@ -3990,6 +4030,7 @@ mod tests {
                 ResultBody::Imported(_) => 19,
                 ResultBody::Dropped(_) => 20,
                 ResultBody::VaultEntries(_) => 21,
+                ResultBody::McpReconnect(_) => 22,
             };
             assert_eq!(got, kind);
         }

@@ -808,6 +808,7 @@ fn task_notification_is_the_adapters_while_it_runs() {
             model: None,
             goal: None,
             shared_secret: None,
+            mcp_servers: None,
         }
     );
     // `PONG` answers the person's prompt, not the notification.
@@ -1310,6 +1311,7 @@ fn a_compaction_is_one_line_with_its_summary() {
             model: None,
             goal: None,
             shared_secret: None,
+            mcp_servers: None,
         }
     );
 }

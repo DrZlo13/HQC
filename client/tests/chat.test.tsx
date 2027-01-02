@@ -798,6 +798,107 @@ describe('model', () => {
 
 });
 
+// SPEC 0.416: "Reconnect" in the line of the MCP servers that are not connected.
+describe('a failed MCP server', () => {
+  const line = (seq: number, servers?: Array<[string, string]>, code = 'mcp_not_connected') =>
+    ev('event.system', seq, (e) => {
+      e.event_id = `0199f3a2-7c10-7000-8000-0000000009${seq}`;
+      e.payload = {
+        code,
+        text: code === 'mcp_not_connected' ? 'MCP servers not connected: gworkspace (failed), github (needs-auth)' : 'gworkspace reconnected',
+        ...(servers && { mcp_servers: servers.map(([name, status]) => ({ name, status })) }),
+      };
+    });
+  const down = (seq: number) =>
+    line(seq, [
+      ['gworkspace', 'failed'],
+      ['github', 'needs-auth'],
+    ]);
+  const lines = () => [...root.querySelectorAll<HTMLElement>('.line')];
+  const buttons = () => [...root.querySelectorAll<HTMLButtonElement>('.line button')];
+  const names = () => buttons().map((b) => b.textContent);
+
+  it('has a button after the line for each failed server, one reconnect at a time, with the error after them, gone once the server is connected', async () => {
+    const { api, app } = setup('running', {
+      history: [
+        line(1, [
+          ['gworkspace', 'failed'],
+          ['linear', 'failed'],
+          ['github', 'needs-auth'],
+        ]),
+      ],
+    });
+    await mount(app);
+    expect(names()).toEqual(['Reconnect gworkspace', 'Reconnect linear']);
+    expect($('.line [data-rx-text="1"]')!.textContent).toBe('MCP servers not connected: gworkspace (failed), github (needs-auth)');
+
+    let fail = (_: Error) => {};
+    api.mcpReconnect.mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = reject)));
+    await act(async () => buttons()[0].click());
+    expect(api.mcpReconnect).toHaveBeenCalledWith('s1', 'gworkspace');
+    expect(names()).toEqual(['Reconnecting gworkspace…', 'Reconnect linear']);
+    expect(buttons().map((b) => b.disabled)).toEqual([true, true]);
+    await act(async () => buttons()[1].click());
+    expect(api.mcpReconnect).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fail(new Error('Connection closed'));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(names()).toEqual(['Reconnect gworkspace', 'Reconnect linear']);
+    expect(buttons().map((b) => b.disabled)).toEqual([false, false]);
+    expect($('.line-mcp-error')!.textContent).toBe('Connection closed');
+
+    await act(async () => subscriber!.onEvent(line(2, [['gworkspace', 'connected']], 'mcp_server_status')));
+    expect(names()).toEqual(['Reconnect linear']);
+    expect($('.line-mcp-error')).toBeNull();
+  });
+
+  it('has buttons only on the newest line of the servers not connected', async () => {
+    const both = line(1, [
+      ['gworkspace', 'failed'],
+      ['linear', 'failed'],
+    ]);
+    const { app } = setup('idle', { history: [both, line(2, [['linear', 'failed']])] });
+    await mount(app);
+    expect(lines().map((l) => [...l.querySelectorAll('button')].map((b) => b.textContent))).toEqual([[], ['Reconnect linear']]);
+  });
+
+  it('takes reactions on the line with buttons and shows them', async () => {
+    const reacted = ev('event.user.message', 2, (e) => {
+      e.payload.artifact_ids = [];
+      e.payload.reaction = { seq: 1, emoji: '👍', quote: 'gworkspace', at: 22, len: 10 };
+    });
+    const { app } = setup('idle', { history: [down(1), reacted] });
+    await mount(app);
+    expect(names()).toEqual(['Reconnect gworkspace']);
+    expect($('.line[data-rx-seq="1"] .rx-tint')!.textContent).toBe('gworkspace');
+    expect($('.line[data-rx-seq="1"] .rx-chip')!.textContent).toBe('👍');
+  });
+
+  it('has no button on a line of an older worker, in an archived session, nor while VS Code holds it', async () => {
+    for (const [state, history] of [
+      ['idle', [line(1)]],
+      ['locked_vscode', [down(1)]],
+    ] as const) {
+      const { app } = setup(state, { history: [...history] });
+      await mount(app);
+      expect(root.textContent).toContain('MCP servers not connected');
+      expect(buttons()).toEqual([]);
+      render(null, root);
+    }
+    const { app } = setup('idle', { history: [down(1)] });
+    app.sessions.set('s1', { ...app.sessions.get('s1')!, archived: true, state: 'archived' });
+    await mount(app);
+    expect(buttons()).toEqual([]);
+  });
+
+  it('sends it as POST /api/sessions/{id}/mcp/reconnect', async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ server: 'gworkspace', status: 'connected' })));
+    await new Api('', fetchImpl as never).mcpReconnect('s1', 'gworkspace');
+    expect(fetchImpl).toHaveBeenCalledWith('/api/sessions/s1/mcp/reconnect', expect.objectContaining({ method: 'POST', body: '{"server":"gworkspace"}' }));
+  });
+});
+
 // SPEC 0.168: the runtime's reply to a model refusal offers another model while no message of the
 // user came after it; the choice switches the session as the model pill does.
 describe('a refusal of the model', () => {

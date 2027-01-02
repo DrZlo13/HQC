@@ -208,6 +208,8 @@
 //! - an `error` answer to our latest `set_model` → `system model_not_switched` with the reason
 //!   and the model the CLI kept, and [`AdapterEvent::ModelKept`]; the other answers to our
 //!   `set_model`, and those to `background_tasks` and `stop_task`, are only logged;
+//! - the answer to our `mcp_reconnect` → [`AdapterEvent::McpReconnected`], after a `system
+//!   mcp_server_status` when the server connected;
 //! - the other `control_response` lines, the CLI's echo of ours, are skipped.
 //!
 //! U+0000 in any text taken from the CLI (binary tool output) becomes U+FFFD ([`text`],
@@ -228,9 +230,10 @@ use hqc_claude_jsonl::{
 use hqc_proto::event::{
     AgentTask, AnswerInput, ApiRetry, ApprovalCanonical, ApprovalOption, Author, CancelReason,
     ClarifyAction, ClarifyAnswer, ClarifyQuestion, ContextCompacted, CostTokens, Event, EventKind,
-    GoalStatus, GrantPlace, LiveKind, LiveSubagent, ModelCost, OptionGrant, Patch, PatchHunk,
-    RequestSubagent, SessionState, TaskStatus, TaskUsage, WorkflowAgent, WorkflowAgentState,
-    WorkflowProgress, GOAL, MODEL_NOT_SWITCHED, OPTION_SERVER_ALWAYS, OPTION_SERVER_SESSION,
+    GoalStatus, GrantPlace, LiveKind, LiveSubagent, McpServerStatus, ModelCost, OptionGrant, Patch,
+    PatchHunk, RequestSubagent, SessionState, TaskStatus, TaskUsage, WorkflowAgent,
+    WorkflowAgentState, WorkflowProgress, GOAL, MODEL_NOT_SWITCHED, OPTION_SERVER_ALWAYS,
+    OPTION_SERVER_SESSION,
 };
 use hqc_proto::frame::{
     is_slash_command, Activity, LeftoverCommand, LongRun, PermissionMode, SessionInput,
@@ -371,6 +374,8 @@ pub const MODEL_REFUSAL_FALLBACK: &str = "model_refusal_fallback";
 pub const MODEL_REFUSAL: &str = "model_refusal";
 /// `system.code` of the MCP servers of `system/init` that are not connected.
 pub const MCP_NOT_CONNECTED: &str = "mcp_not_connected";
+/// `system.code` of the line after an MCP server's reconnect ([`Core::mcp_reconnect`]).
+pub const MCP_SERVER_STATUS: &str = "mcp_server_status";
 /// `system.code` of the `plugin_errors` of `system/init`.
 pub const PLUGIN_ERRORS: &str = "plugin_errors";
 /// How often a new estimate of the thinking or of a call being written goes as
@@ -414,6 +419,15 @@ const CANCEL_REQUEST: &str = "hqc-cancel-";
 const SIDE_REQUEST: &str = "hqc-side-";
 /// What the CLI's answer to a side question says when it carries no text.
 pub const NO_SIDE_ANSWER: &str = "No answer";
+/// `request_id` prefix of our `mcp_reconnect` control requests, followed by the id of the
+/// request it answers ([`Core::mcp_reconnect`]).
+const MCP_RECONNECT_REQUEST: &str = "hqc-mcp-reconnect-";
+/// The longest Claude Code takes over one `mcp_reconnect` ([`Core::reconnecting`]): the 30 s it
+/// gives a server to connect, and a margin.
+pub const MCP_RECONNECT_LIMIT: Duration = Duration::from_secs(35);
+/// Why a reconnect is refused while another server's runs ([`Core::mcp_reconnect`]).
+const MCP_RECONNECT_BUSY: &str =
+    "another MCP server is being reconnected: try again once that is done";
 /// `request_id` prefix of our `stop_task` control requests.
 const STOP_TASK_REQUEST: &str = "hqc-stop-task-";
 const INTERRUPT_REQUEST: &str = "hqc-interrupt-";
@@ -787,8 +801,19 @@ pub struct Core {
     /// ended: the CLI writes its `ai-title` then.
     fresh: bool,
     /// The lines last given for `system/init`'s MCP servers that are not connected and its
-    /// plugin errors ([`Core::on_init_problems`]): a later `init` with the same gives none.
-    init_problems: (Option<String>, Option<String>),
+    /// plugin errors ([`Core::on_init_problems`]): a later `init` with the same gives none. A
+    /// server reconnected since has left the list.
+    init_problems: (Vec<McpServerStatus>, Option<String>),
+    /// Each `mcp_reconnect` that has no answer yet, by its `request_id`: the server it names and
+    /// the hub's requests it answers.
+    mcp_reconnects: HashMap<String, (String, Vec<String>)>,
+    /// When the last of them was sent.
+    mcp_reconnect_sent: Instant,
+    /// [`MCP_RECONNECT_LIMIT`].
+    mcp_reconnect_limit: Duration,
+    /// The MCP servers that are connected: those of the latest `system/init`, and those
+    /// reconnected since.
+    mcp_connected: HashSet<String>,
     /// The main agent's records of this turn and how many content blocks each had: the
     /// events a retraction names come from them ([`Core::retract`]).
     turn_records: HashMap<Uuid, usize>,
@@ -942,7 +967,11 @@ impl Core {
             cleared: false,
             clearing: false,
             fresh: false,
-            init_problems: (None, None),
+            init_problems: (Vec::new(), None),
+            mcp_reconnects: HashMap::new(),
+            mcp_reconnect_sent: Instant::now(),
+            mcp_reconnect_limit: MCP_RECONNECT_LIMIT,
+            mcp_connected: HashSet::new(),
             turn_records: HashMap::new(),
             retracted: HashSet::new(),
             permission_mode: None,
@@ -996,6 +1025,12 @@ impl Core {
     /// ([`crate::config::Config::long_run_note`]).
     pub fn with_long_run_note(mut self, every: Option<Duration>) -> Self {
         self.long_run_note = every;
+        self
+    }
+
+    /// [`MCP_RECONNECT_LIMIT`] of another length, for a test.
+    pub fn with_mcp_reconnect_limit(mut self, limit: Duration) -> Self {
+        self.mcp_reconnect_limit = limit;
         self
     }
 
@@ -1556,6 +1591,46 @@ impl Core {
             "request_id": format!("{SIDE_REQUEST}{event_id}"),
             "request": request,
         }))
+    }
+
+    /// Reconnect MCP server `server`, for the request `id` of the hub: `control_request
+    /// {subtype: mcp_reconnect, serverName}`, answered mid-turn too, `success` once the server
+    /// is connected or an error with the reason (2.1.354). The next request to the model has
+    /// its tools. The answer is [`Core::on_control_response`]'s. A server that is connected is
+    /// left alone, since a reconnect closes its connection and fails a call in flight on it: it
+    /// is answered at once. For the same reason a server whose reconnect has no answer yet gets
+    /// no second one: that answer is this request's too. Another server's request is refused
+    /// meanwhile: the CLI would take it after the first, with a Stop waiting for both.
+    pub fn mcp_reconnect(&mut self, id: &str, server: &str) -> Vec<Action> {
+        if self.mcp_connected.contains(server) {
+            let line = format!("{server} is connected");
+            return self.mcp_server_connected(vec![id.to_string()], server.to_string(), line);
+        }
+        if let Some((_, ids)) = self.mcp_reconnects.values_mut().find(|(s, _)| s == server) {
+            ids.push(id.to_string());
+            return vec![];
+        }
+        if self.reconnecting() {
+            return mcp_answers(vec![id.to_string()], Some(MCP_RECONNECT_BUSY.into()));
+        }
+        self.mcp_reconnect_sent = Instant::now();
+        let request_id = format!("{MCP_RECONNECT_REQUEST}{id}");
+        self.mcp_reconnects.insert(
+            request_id.clone(),
+            (server.to_string(), vec![id.to_string()]),
+        );
+        vec![Action::Write(json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": {"subtype": "mcp_reconnect", "serverName": server},
+        }))]
+    }
+
+    /// Whether the CLI may still be at an unanswered `mcp_reconnect`, for [`MCP_RECONNECT_LIMIT`]
+    /// from its sending: it then reads nothing from its stdin.
+    pub fn reconnecting(&self) -> bool {
+        !self.mcp_reconnects.is_empty()
+            && self.mcp_reconnect_sent.elapsed() < self.mcp_reconnect_limit
     }
 
     /// Stop task `task_id` alone, a `stoppable` row of [`AdapterEvent::LiveSubagents`], a
@@ -2213,7 +2288,8 @@ impl Core {
     /// models and account, or an error), `set_permission_mode`, `set_model` (a refusal of the
     /// latest one is a line and the model kept, another answer logged), `background_tasks` or
     /// `stop_task` (both logged), `side_question` (its answer, or why there is none, becomes a
-    /// [`AdapterEvent::SideAnswer`]), or `interrupt` (noted for [`Core::interrupt_answered`]);
+    /// [`AdapterEvent::SideAnswer`]), `mcp_reconnect` ([`Core::on_mcp_reconnected`]), or
+    /// `interrupt` (noted for [`Core::interrupt_answered`]);
     /// every other `control_response`, the echo of one of ours, is skipped.
     fn on_control_response(&mut self, v: &Value) -> Vec<Action> {
         let r = &v["response"];
@@ -2265,6 +2341,14 @@ impl Core {
                 text: answer,
                 error,
             })];
+        }
+        if let Some((server, ids)) = self.mcp_reconnects.remove(id) {
+            let error = (r["subtype"] != "success").then(|| {
+                r["error"]
+                    .as_str()
+                    .map_or_else(|| "Reconnect failed".into(), text)
+            });
+            return self.on_mcp_reconnected(ids, server, error);
         }
         if id.starts_with(STOP_TASK_REQUEST) {
             if r["subtype"] == "success" {
@@ -2327,6 +2411,7 @@ impl Core {
                 model: kept.clone(),
                 goal: None,
                 shared_secret: None,
+                mcp_servers: None,
             })];
             out.extend(kept.map(|m| Action::Emit(AdapterEvent::ModelKept(m))));
             return out;
@@ -3410,29 +3495,78 @@ impl Core {
         out
     }
 
+    /// The answer to the reconnect of `server` asked for the requests `ids`: a server that
+    /// connected is [`Core::mcp_server_connected`]'s, of one that did not only
+    /// [`AdapterEvent::McpReconnected`] tells.
+    fn on_mcp_reconnected(
+        &mut self,
+        ids: Vec<String>,
+        server: String,
+        error: Option<String>,
+    ) -> Vec<Action> {
+        if error.is_none() {
+            let line = format!("{server} reconnected");
+            return self.mcp_server_connected(ids, server, line);
+        }
+        mcp_answers(ids, error)
+    }
+
+    /// `server` is connected, as the requests `ids` asked: the line `system mcp_server_status`,
+    /// then [`AdapterEvent::McpReconnected`]. It leaves the list of those not connected given
+    /// last, so that a later failure of it gives a line again ([`Core::on_init_problems`]).
+    fn mcp_server_connected(
+        &mut self,
+        ids: Vec<String>,
+        server: String,
+        line: String,
+    ) -> Vec<Action> {
+        self.init_problems.0.retain(|m| m.name != server);
+        self.mcp_connected.insert(server.clone());
+        let server = McpServerStatus {
+            name: server,
+            status: "connected".into(),
+        };
+        let mut out = vec![self.emit_mcp_line(MCP_SERVER_STATUS, line, vec![server])];
+        out.extend(mcp_answers(ids, None));
+        out
+    }
+
     /// A line for `system/init`'s MCP servers whose `status` is not `connected` nor `disabled`
     /// (turned off by the user) and one for its `plugin_errors`, each when it differs from the
     /// one given last: the CLI sends `init` before every turn.
     fn on_init_problems(&mut self, v: &Value) -> Vec<Action> {
         let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
         let s = |x: &Value| text(x.as_str().unwrap_or(""));
-        let servers: Vec<String> = list("mcp_servers")
+        self.mcp_connected = list("mcp_servers")
+            .iter()
+            .filter(|m| m["status"] == "connected")
+            .map(|m| s(&m["name"]))
+            .collect();
+        let servers: Vec<McpServerStatus> = list("mcp_servers")
             .iter()
             .filter(|m| !matches!(m["status"].as_str(), Some("connected" | "disabled")))
-            .map(|m| format!("{} ({})", s(&m["name"]), s(&m["status"])))
+            .map(|m| McpServerStatus {
+                name: s(&m["name"]),
+                status: s(&m["status"]),
+            })
             .collect();
         let plugins: Vec<String> = list("plugin_errors")
             .iter()
             .map(|e| format!("{}: {}", s(&e["plugin"]), s(&e["message"])))
             .collect();
-        let mcp = (!servers.is_empty())
-            .then(|| format!("MCP servers not connected: {}", servers.join(", ")));
         let plugin =
             (!plugins.is_empty()).then(|| format!("Plugin errors: {}", plugins.join("; ")));
         let mut out = Vec::new();
-        if mcp != self.init_problems.0 {
-            out.extend(mcp.clone().map(|t| self.emit_system(MCP_NOT_CONNECTED, t)));
-            self.init_problems.0 = mcp;
+        if servers != self.init_problems.0 {
+            if !servers.is_empty() {
+                let named: Vec<String> = servers
+                    .iter()
+                    .map(|m| format!("{} ({})", m.name, m.status))
+                    .collect();
+                let line = format!("MCP servers not connected: {}", named.join(", "));
+                out.push(self.emit_mcp_line(MCP_NOT_CONNECTED, line, servers.clone()));
+            }
+            self.init_problems.0 = servers;
         }
         if plugin != self.init_problems.1 {
             out.extend(plugin.clone().map(|t| self.emit_system(PLUGIN_ERRORS, t)));
@@ -4395,6 +4529,7 @@ impl Core {
                 model: None,
                 goal: None,
                 shared_secret: None,
+                mcp_servers: None,
             },
         ))));
         if let Some(path) = v["output_file"].as_str().filter(|p| !p.is_empty()) {
@@ -4536,6 +4671,17 @@ impl Core {
         Action::Emit(AdapterEvent::Event(self.emit_event(kind)))
     }
 
+    /// [`Self::emit_system`] of a line about MCP servers, which also lists them.
+    fn emit_mcp_line(&self, code: &str, text: String, servers: Vec<McpServerStatus>) -> Action {
+        let Action::Emit(AdapterEvent::Event(mut e)) = self.emit_system(code, text) else {
+            unreachable!("emit_system emits an event");
+        };
+        if let EventKind::System { mcp_servers, .. } = &mut e.kind {
+            *mcp_servers = Some(servers);
+        }
+        Action::Emit(AdapterEvent::Event(e))
+    }
+
     /// `system {code, text}` authored by the worker (SPEC §4), fresh v7 id.
     fn emit_system(&self, code: &str, text: String) -> Action {
         self.emit_system_as(None, code, text, None)
@@ -4567,6 +4713,7 @@ impl Core {
                 model: None,
                 goal: None,
                 shared_secret: None,
+                mcp_servers: None,
             },
         );
         if let Some(id) = event_id {
@@ -4620,6 +4767,7 @@ impl Core {
                 model: Some(kept.clone()),
                 goal: None,
                 shared_secret: None,
+                mcp_servers: None,
             }),
             Action::Emit(AdapterEvent::ModelKept(kept)),
         ]
@@ -5043,6 +5191,18 @@ fn ends_with_main_turn(ending: &HashSet<String>, agent_id: Option<&str>) -> bool
 /// answered or withdrawn.
 fn ends_with_main_turn_request(ending: &HashSet<String>, p: &Pending) -> bool {
     !matches!(p, Pending::Elicitation { .. }) && ends_with_main_turn(ending, p.agent_id())
+}
+
+/// The answer to each of the hub's reconnect requests `ids`; `error`: why it did not connect.
+fn mcp_answers(ids: Vec<String>, error: Option<String>) -> Vec<Action> {
+    ids.into_iter()
+        .map(|request_id| {
+            Action::Emit(AdapterEvent::McpReconnected {
+                request_id,
+                error: error.clone(),
+            })
+        })
+        .collect()
 }
 
 fn deny(request_id: &str, message: &str) -> Value {
@@ -5734,6 +5894,7 @@ pub fn goal_event(session_id: Uuid, g: &GoalRecord) -> Event {
                 tokens: g.tokens,
             }),
             shared_secret: None,
+            mcp_servers: None,
         },
     );
     e.event_id = Event::id_from_claude_record(&g.uuid);

@@ -9,7 +9,9 @@
 //!   ([`engine::Core::initialize`]).
 //! - `stop` sends `control_request {subtype: interrupt}`; a CLI that does not answer it within
 //!   [`ClaudeOptions::interrupt_answer`] while the turn runs is hung: the process group gets
-//!   SIGTERM, and SIGKILL 5 s after that. If it answers but no `result` follows within
+//!   SIGTERM, and SIGKILL 5 s after that. A CLI that connects an MCP server reads nothing, so
+//!   that time counts only once no `mcp_reconnect` may still keep it busy
+//!   ([`engine::Core::reconnecting`]). If it answers but no `result` follows within
 //!   [`ClaudeOptions::stop_grace`], the process group gets SIGINT; if the turn still runs
 //!   another `stop_grace` later, SIGTERM, and SIGKILL 5 s after that, so a process stuck in a
 //!   tool call is stopped with what it started.
@@ -375,9 +377,12 @@ pub struct ClaudeOptions {
     pub native_messaging: NativeMessaging,
     /// Interrupt → SIGINT fallback delay, and SIGINT → SIGTERM.
     pub stop_grace: Duration,
-    /// How long a CLI has to answer `interrupt` (the Claude app waits 1.5 s); one that does
-    /// not, while the turn runs, is ended.
+    /// How long a CLI has to answer `interrupt` (the Claude app waits 1.5 s), while no
+    /// `mcp_reconnect` keeps it busy; one that does not, while the turn runs, is ended.
     pub interrupt_answer: Duration,
+    /// How long an unanswered `mcp_reconnect` may keep the CLI from reading
+    /// ([`engine::MCP_RECONNECT_LIMIT`]).
+    pub mcp_reconnect_limit: Duration,
     /// How long a CLI has to exit after its stdin is closed ([`Adapter::close`]).
     pub exit_grace: Duration,
     /// A process that dies this soon after spawning fails `start` instead of being
@@ -406,6 +411,7 @@ impl Default for ClaudeOptions {
             native_messaging: NativeMessaging::Off,
             stop_grace: Duration::from_secs(10),
             interrupt_answer: Duration::from_secs(2),
+            mcp_reconnect_limit: engine::MCP_RECONNECT_LIMIT,
             exit_grace: Duration::from_secs(5),
             early_exit: Duration::from_millis(500),
             own_records: Arc::default(),
@@ -1438,6 +1444,7 @@ impl ClaudeCodeAdapter {
                     model: None,
                     goal: None,
                     shared_secret: None,
+                    mcp_servers: None,
                 },
             );
             let _ = self.events.send(AdapterEvent::Event(ev)).await;
@@ -1464,6 +1471,7 @@ impl ClaudeCodeAdapter {
                     model: None,
                     goal: None,
                     shared_secret: None,
+                    mcp_servers: None,
                 },
             );
             let _ = self.events.send(AdapterEvent::Event(ev)).await;
@@ -1491,6 +1499,7 @@ impl ClaudeCodeAdapter {
                     model: None,
                     goal: None,
                     shared_secret: None,
+                    mcp_servers: None,
                 },
             );
             let _ = self.events.send(AdapterEvent::Event(ev)).await;
@@ -1523,6 +1532,7 @@ impl ClaudeCodeAdapter {
             None => None,
         };
         let mut core = Core::new(self.session_id)
+            .with_mcp_reconnect_limit(self.opts.mcp_reconnect_limit)
             .with_policy(Arc::new(Policy::new(&spec.environment.permissions)))
             .with_cost_baseline(cost_baseline)
             .with_new_conversation(launch.new_conversation())
@@ -1707,11 +1717,16 @@ impl ClaudeCodeAdapter {
         let mut exited = p.exited.clone();
         tokio::spawn(async move {
             // The CLI answers `interrupt` at once, before the turn's `result`; one that does
-            // not is hung, and no signal but a fatal one reaches its event loop.
-            let answer_deadline = tokio::time::Instant::now() + answer_within;
+            // not is hung, and no signal but a fatal one reaches its event loop. One that
+            // connects an MCP server reads nothing, the interrupt included: its time to answer
+            // starts once it is done.
+            let mut answer_deadline = tokio::time::Instant::now() + answer_within;
             while !lock(&core).interrupt_answered(&request_id) {
                 if !lock(&core).turn_running(turn) {
                     return;
+                }
+                if lock(&core).reconnecting() {
+                    answer_deadline = tokio::time::Instant::now() + answer_within;
                 }
                 if tokio::time::Instant::now() >= answer_deadline {
                     tracing::warn!(session_id = %io.session_id, "no answer to the interrupt; ending the process");
@@ -1952,6 +1967,13 @@ impl Adapter for ClaudeCodeAdapter {
         tracing::info!(session_id = %self.session_id, %event_id, "asking a side question");
         let action = lock(&p.core).side_question(event_id, question, history);
         p.io.run(vec![action]).await
+    }
+
+    async fn mcp_reconnect(&mut self, request_id: &str, server: &str) -> anyhow::Result<()> {
+        let p = self.running()?;
+        tracing::info!(session_id = %self.session_id, ?server, "reconnecting an MCP server");
+        let actions = lock(&p.core).mcp_reconnect(request_id, server);
+        p.io.run(actions).await
     }
 
     async fn stop_task(&mut self, task_id: &str) -> anyhow::Result<()> {
